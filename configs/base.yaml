@@ -1,0 +1,25 @@
+# Shared settings for every experiment. Experiment configs (patch.yaml,
+# defense.yaml, ...) are merged on top of this file, and any key can be
+# overridden from the command line with  --set section.key=value
+#
+# Paths are relative. If the environment variable ADVPATCH_OUT is set
+# (the Colab notebook sets it to a Google Drive folder), the relative paths
+# below are resolved under it, so checkpoints and results survive a Colab
+# disconnect. Absolute paths are used as-is.
+
+data:
+  raw_root: data/raw          # torchvision downloads GTSRB here (many small files: keep local, not on Drive)
+  cache_dir: data/cache       # 64x64 uint8 tensors cached here (2 files, ~480 MB): fine on Drive
+  image_size: 64
+  num_classes: 43
+  # GTSRB ClassIds. Verified by `python -m src.data` against the official
+  # signnames table AND by visual inspection of figures/class_check.png.
+  stop_class: 14              # "Stop"
+  target_class: 5             # "Speed limit (80km/h)"
+
+seeds: [0, 1, 2]
+
+paths:
+  checkpoints: checkpoints
+  results: results
+  figures: figures

@@ -1,0 +1,12 @@
+# torch/torchvision are pre-installed on Colab (CUDA build) - these lower bounds
+# are satisfied there without reinstalling. Locally we use the CPU wheels:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1
+torchvision>=0.16
+kornia>=0.7
+numpy>=1.24
+pandas>=2.0
+matplotlib>=3.7
+pyyaml>=6.0
+pytest>=7.0
+torchattacks>=3.5

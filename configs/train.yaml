@@ -1,0 +1,17 @@
+# Clean training of the victim models (Phase 1, Phase 3).
+# Adversarial training (Phase 4) = this file + --set train.adv=true (see defense.yaml).
+train:
+  model: resnet18
+  epochs: 20
+  batch_size: 128
+  optimizer: sgd          # sgd | adam   (adam lr 1e-3 is the fallback if SGD is unstable)
+  lr: 0.1
+  momentum: 0.9
+  weight_decay: 5.0e-4
+  amp: true               # mixed precision on GPU (2x faster on a T4); ignored on CPU
+  eval_every: 1           # clean test accuracy every N epochs
+  # PGD adversarial training (Madry et al.) - off for the baseline
+  adv: false
+  adv_eps: 0.03137254901960784    # 8/255
+  adv_alpha: 0.00784313725490196  # 2/255
+  adv_steps: 7

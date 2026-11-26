@@ -1,0 +1,23 @@
+# --- environment ---
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+
+# --- data and model weights (live on Google Drive, never in git) ---
+data/
+checkpoints/
+*.pt
+*.pth
+# ...except optimised patches, which are small and part of the results
+!results/patches/**/*.pt
+
+# smoke-test outputs (code-path checks, not results)
+results/smoke_*
+
+# --- private, local only ---
+defense/
+plan.md
+Adversarial_Patch_Project_Plan.pdf
+.claude/
