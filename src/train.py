@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.attacks import pgd
-from src.data import class_subset, load_split, make_loader, to_float, train_augmentation
+from src.data import class_subset, fixed_subset, load_split, make_loader, to_float, train_augmentation
 from src.models import build_model
 from src.utils import (ResultsLogger, accuracy, base_argparser, config_from_args, get_device,
                        out_path, set_seed)
@@ -54,7 +54,9 @@ def train(cfg: dict, seed: int, smoke: bool = False) -> dict:
     xtr, ytr = load_split(cfg, "train")
     xte, yte = load_split(cfg, "test")
     if smoke:  # tiny run: checks the whole code path, not the numbers
-        xtr, ytr, xte, yte = xtr[:256], ytr[:256], xte[:256], yte[:256]
+        # random (not first-N) subset: the train split is sorted by class
+        xtr, ytr = fixed_subset(xtr, ytr, 256)
+        xte, yte = fixed_subset(xte, yte, 256)
         t = {**t, "epochs": 1}
 
     model = build_model(t["model"], cfg).to(device)

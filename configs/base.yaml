@@ -16,6 +16,11 @@ data:
   # signnames table AND by visual inspection of figures/class_check.png.
   stop_class: 14              # "Stop"
   target_class: 5             # "Speed limit (80km/h)"
+  # Per-channel RGB statistics of the 64x64 TRAIN split in [0,1] space (computed
+  # 26 Nov 2026 from data/cache/gtsrb_train_64.pt). Used ONLY by the model's
+  # first layer (src/models.py: Normalize) - never by the data loader.
+  mean: [0.3418, 0.3126, 0.3216]
+  std: [0.2764, 0.2641, 0.2700]
 
 seeds: [0, 1, 2]
 

@@ -17,5 +17,5 @@ A refuted hypothesis is a result too: report what happened.
 ## Thu 26 Nov 2026 — Phase 0 (setup)
 
 - **Ran:** repo skeleton, `src/utils.py` (seeds, configs, JSONL logger, metrics), `src/data.py` (GTSRB → 64×64 uint8 cache, [0,1] pixels, no normalisation in the loader), unit tests, Colab runner notebook.
-- **Saw:** see the `python -m src.data` output below.
+- **Saw:** 26,640 train / 12,630 test, 43 classes. Stop = 14 (540 train / 270 test), Speed 80 = 5 (1,260 / 630), both verified by name and by eye (`figures/class_check.png`). Classes are imbalanced (150–1,500 per class). Train mean/std (RGB) = [0.342, 0.313, 0.322] / [0.276, 0.264, 0.270]. Training smoke test: loss 3.80 ≈ ln 43 after 2 steps, so the pipeline is sane.
 - **Next:** Phase 1: models with `Normalize` as the first layer, training script, baseline ResNet-18 × 3 seeds on Colab.
