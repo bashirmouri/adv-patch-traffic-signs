@@ -14,7 +14,8 @@ checkpoints/
 !results/patches/**/*.pt
 
 # smoke-test outputs (code-path checks, not results)
-results/smoke_*
+results/**/smoke_*
+figures/smoke_*
 
 # --- private, local only ---
 defense/

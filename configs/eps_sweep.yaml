@@ -1,0 +1,30 @@
+# Phase 1 / RQ1: robust accuracy of the clean ResNet-18 under L-inf attacks.
+eps_sweep:
+  model: resnet18
+  n_images: 2000            # fixed random test subset, identical for every attack/eps/seed
+  subset_seed: 1234
+  eps_255: [1, 2, 4, 8, 16] # epsilon in intensity levels; eps = eps_255 / 255
+  attacks: [FGSM, PGD-10, PGD-50]
+  alpha_frac: 0.25          # PGD step size alpha = eps / 4
+  batch_size: 500
+
+  # Our PGD vs torchattacks.PGD on the same images: must agree within ~1 point.
+  crosscheck:
+    n_images: 1000
+    eps_255: [4, 8]
+    steps: 10
+
+  # Sanity check: an attack with an unbounded budget must reach ~0% accuracy.
+  # (If it doesn't, gradients are broken/masked somewhere.)
+  sanity_unbounded:
+    n_images: 500
+    eps: 1.0
+    alpha: 0.01
+    steps: 100
+
+  # Fig. 1b: qualitative examples
+  examples:
+    n: 8
+    eps_255: 8
+    steps: 50
+    seed: 0

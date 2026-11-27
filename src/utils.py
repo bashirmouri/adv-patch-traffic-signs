@@ -18,6 +18,7 @@ import json
 import os
 import random
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -130,6 +131,10 @@ def base_argparser(description: str) -> argparse.ArgumentParser:
     --set key=value ...      single-value overrides
     --smoke                  tiny run (1-2 batches) to check the code path end to end
     """
+    # Print UTF-8 (eps, +-) even on a Windows console; Linux/Colab are UTF-8 already.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=description)
     ap.add_argument("--config", nargs="*", default=[], help="extra YAML configs on top of base.yaml")
     ap.add_argument("--set", nargs="*", default=[], dest="overrides", metavar="KEY=VALUE")

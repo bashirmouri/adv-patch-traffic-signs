@@ -19,6 +19,8 @@ verify the Stop / Speed-80 class indices and save sanity figures.
 """
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -48,8 +50,17 @@ CLASS_NAMES: list[str] = [
 SHORT_NAMES = {14: "Stop", 5: "Speed 80"}
 
 
-def short_name(c: int) -> str:
-    return SHORT_NAMES.get(c, CLASS_NAMES[c] if 0 <= c < len(CLASS_NAMES) else str(c))
+def short_name(c: int, max_len: int = 16) -> str:
+    """Compact label for figures: 'Speed limit (50km/h)' -> 'Speed 50', long names truncated."""
+    if c in SHORT_NAMES:
+        return SHORT_NAMES[c]
+    if not 0 <= c < len(CLASS_NAMES):
+        return str(c)
+    name = CLASS_NAMES[c]
+    m = re.fullmatch(r"Speed limit \((\d+)km/h\)", name)
+    if m:
+        return f"Speed {m.group(1)}"
+    return name if len(name) <= max_len else name[:max_len - 1] + "…"
 
 
 # ----------------------------------------------------------------------------
@@ -85,7 +96,11 @@ def load_split(cfg: dict, split: str) -> tuple[torch.Tensor, torch.Tensor]:
         blob = torch.load(cache)
         return blob["images"], blob["labels"]
     print(f"Building cache {cache} (one-off, a few minutes)...")
-    images, labels = _build_cache(split, resolve_path(cfg["data"]["raw_root"]), size)
+    # $ADVPATCH_RAW (set by the Colab notebook) keeps the ~40k raw files on the
+    # fast local disk instead of Google Drive.
+    raw_root = Path(os.environ["ADVPATCH_RAW"]) if os.environ.get("ADVPATCH_RAW") \
+        else resolve_path(cfg["data"]["raw_root"])
+    images, labels = _build_cache(split, raw_root, size)
     cache.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"images": images, "labels": labels}, cache)
     return images, labels
