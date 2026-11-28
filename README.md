@@ -17,6 +17,7 @@ Research questions:
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Python 3.11
 pip install -r requirements.txt
+pip install --no-deps "torchattacks>=3.5"   # cross-check only; its pinned deps conflict
 python -m src.data      # downloads GTSRB, caches 64x64 tensors, saves sanity figures
 pytest -q
 ```

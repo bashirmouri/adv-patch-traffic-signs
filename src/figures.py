@@ -148,8 +148,9 @@ def phase1(cfg: dict, smoke: bool) -> None:
     x = np.array(eps_vals, dtype=float)
     if any(v is not None for v in clean_vals):
         cm, _ = mean_std([v for v in clean_vals if v is not None])
-        ax.axhline(cm, color=TEXT_2, lw=1, ls=(0, (1, 2)))
-        ax.text(x[0], cm - 2, f"clean {cm:.1f}%", color=TEXT_2, fontsize=8, va="top")
+        ax.hlines(cm, x[0] * 0.8, x[-1] * 1.05, color=TEXT_2, lw=1, ls=(0, (1, 2)))
+        ax.annotate(f"clean {cm:.1f}%", (x[-1], cm), xytext=(8, 0), textcoords="offset points",
+                    color=TEXT_2, fontsize=8, va="center")
     ends = []
     for i, a in enumerate(attacks):
         stats = [mean_std([v for v in (acc(a, e, s) for s in seeds) if v is not None]) for e in eps_vals]
@@ -164,7 +165,7 @@ def phase1(cfg: dict, smoke: bool) -> None:
     ax.set_ylabel("Robust accuracy (%)")
     ax.set_ylim(-2, 102)
     ax.set_xlim(x[0] * 0.8, x[-1] * 1.9)
-    ax.legend(loc="upper right", fontsize=8)
+    ax.legend(loc="lower left", fontsize=8)
     ax.set_title(f"ResNet-18 on GTSRB: accuracy under attack (mean ± std, {len(seeds)} seeds)", loc="left")
     _save(fig, cfg, f"{prefix}fig1_eps")
     plt.close(fig)
