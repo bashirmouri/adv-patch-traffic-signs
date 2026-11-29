@@ -1,0 +1,29 @@
+# Phase 2 / RQ2: universal targeted patch, Stop (14) -> Speed limit 80 (5), with EOT.
+patch:
+  model: resnet18          # patch seed s is optimised against ResNet-18 seed s (white-box)
+  sizes: [0.02, 0.05, 0.10, 0.15]   # fraction of the 64x64 image area -> 9/14/20/25 px squares
+  iters: 2000
+  batch_size: 64           # Stop images per step (drawn from stop_train, 540 images)
+  lr: 0.01                 # Adam, patch pixels in [0,1]
+  central_frac: 0.6        # patch lies inside the central 60% of the image
+  log_every: 100
+  no_eot_sizes: [0.10]     # ablation: optimised WITHOUT transforms, evaluated with them
+
+# Transformation distribution (training AND "EOT" evaluation).
+eot:
+  rotation_deg: 20         # uniform in [-20, 20] degrees
+  scale: [0.7, 1.2]        # zoom out/in about the centre (distance)
+  perspective: 0.2         # corner jitter up to 0.2 * half the image size (viewing angle)
+  brightness: 0.3          # additive, uniform in [-0.3, 0.3]
+  contrast: [0.7, 1.3]     # multiplicative around the image mean
+  blur_sigma: [0.0, 1.5]   # Gaussian blur sigma (px)
+  blur_kernel: 7
+  noise_std: 0.03          # sensor noise std, uniform in [0, 0.03]
+
+patch_eval:
+  eval_seed: 777           # fixed locations + EOT draws: identical for every patch -> paired comparison
+  draws: 10                # EOT draws per stop_test image (270 x 10 = 2,700 evaluations)
+  batch_size: 500
+  rotation_sweep: [-30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30]   # Fig. 3 (beyond the +-20 training range)
+  scale_sweep: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4]
+  examples_n: 6            # Fig. 2: patched stop_test images per size (seed 0)

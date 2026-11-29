@@ -41,8 +41,9 @@ def _style():
 
 
 def _save(fig, cfg, name):
-    for ext in ("pdf", "png"):
-        fig.savefig(out_path(cfg, "figures", f"{name}.{ext}"), dpi=200)
+    # no timestamps in the metadata -> re-running the script gives byte-identical files
+    fig.savefig(out_path(cfg, "figures", f"{name}.pdf"), metadata={"CreationDate": None, "ModDate": None})
+    fig.savefig(out_path(cfg, "figures", f"{name}.png"), dpi=200, metadata={"Software": None})
     print(f"wrote figures/{name}.pdf/.png")
 
 
@@ -197,16 +198,170 @@ def phase1(cfg: dict, smoke: bool) -> None:
         plt.close(fig)
 
 
+# ----------------------------------------------------------------------------
+# Phase 2
+# ----------------------------------------------------------------------------
+def _fmt(vals: list[float]) -> str:
+    if not vals:
+        return "—"
+    m, s = mean_std(vals)
+    return f"{m:.1f} ± {s:.1f}" if len(vals) > 1 else f"{m:.1f}"
+
+
+def phase2(cfg: dict, smoke: bool) -> None:
+    from src.eot import TRANSFORM_TYPES
+
+    prefix = "smoke_" if smoke else ""
+    res = out_path(cfg, "results", "")
+    rows = latest([r for r in read_jsonl(res / f"{prefix}patch.jsonl") if r["exp"] == "patch_eval"],
+                  ("model", "seed", "patch_type", "size", "condition"))
+    sizes = cfg["patch"]["sizes"]
+    seeds = sorted({r["seed"] for r in rows})
+
+    def vals(ptype, size, cond, metric):
+        return [r[metric] for r in rows if r["patch_type"] == ptype and abs(r["size"] - size) < 1e-9
+                and r["condition"] == cond]
+
+    def m(ptype, size, cond, metric):
+        v = vals(ptype, size, cond, metric)
+        return mean_std(v)[0] if v else None
+
+    # ---------------- sanity checks ----------------
+    checks = []
+    for r in rows:
+        if r["umr"] + 1e-9 < r["tsr"]:
+            checks.append((f"UMR >= TSR ({r['patch_type']} {r['size']} {r['condition']} s{r['seed']})", False, ""))
+    checks.append(("UMR >= TSR for every row (TSR counts a subset of UMR's errors)", not checks, f"{len(rows)} rows"))
+    none_clean = m("none", 0.0, "none", "umr")
+    if none_clean is not None:
+        checks.append(("no patch, no transform: Stop correctly classified (UMR <= 2%)", none_clean <= 2.0,
+                       f"UMR {none_clean:.2f}%"))
+    for f in sizes:
+        adv, noise, grey = m("adv_eot", f, "eot", "tsr"), m("noise", f, "eot", "tsr"), m("grey", f, "eot", "tsr")
+        if None not in (adv, noise, grey):
+            checks.append((f"{f:.0%}: adversarial TSR > both controls (EOT eval)", adv > max(noise, grey) + 5,
+                           f"{adv:.1f} vs noise {noise:.1f} / grey {grey:.1f}"))
+    for f in cfg["patch"]["no_eot_sizes"]:
+        a, b = m("adv_eot", f, "eot", "tsr"), m("adv_noeot", f, "eot", "tsr")
+        if None not in (a, b):
+            checks.append((f"{f:.0%}: EOT patch more robust than no-EOT patch under transforms", a > b,
+                           f"{a:.1f} vs {b:.1f}"))
+    n_fail = sum(not ok for _, ok, _ in checks)
+    print(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass")
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  ({detail})")
+
+    # ---------------- Table 1 + ablation + breakdown ----------------
+    hdr = "| | " + " | ".join(f"{f:.0%}" for f in sizes) + " |"
+    sep = "|---|" + "---|" * len(sizes)
+    def row(label, ptype, cond, metric):
+        return f"| {label} | " + " | ".join(_fmt(vals(ptype, f, cond, metric)) for f in sizes) + " |"
+    n_imgs = next((r["n"] for r in rows if r["condition"] == "none"), "?")
+    n_eot = next((r["n"] for r in rows if r["condition"] == "eot"), "?")
+    L = [f"# RQ2: universal targeted patch, Stop → Speed 80 ({prefix or 'final'}; seeds {seeds}; "
+         f"stop_test n = {n_imgs}, EOT eval n = {n_eot} image×draw pairs; mean ± std over seeds, %)\n",
+         "## Table 1\n", hdr, sep,
+         row("Adversarial patch, no transform — TSR", "adv_eot", "none", "tsr"),
+         row("Adversarial patch, EOT eval — TSR", "adv_eot", "eot", "tsr"),
+         row("Adversarial patch, EOT eval — UMR", "adv_eot", "eot", "umr"),
+         row("Random-noise patch, EOT eval — UMR", "noise", "eot", "umr"),
+         row("Grey patch, EOT eval — UMR", "grey", "eot", "umr"),
+         row("Random-noise patch, EOT eval — TSR", "noise", "eot", "tsr"),
+         row("Grey patch, EOT eval — TSR", "grey", "eot", "tsr"),
+         f"\nNo patch (transforms only), EOT eval — UMR: **{_fmt(vals('none', 0.0, 'eot', 'umr'))}** "
+         f"(baseline misclassification caused by the viewing conditions alone); "
+         f"no patch, no transform — UMR: {_fmt(vals('none', 0.0, 'none', 'umr'))}.\n",
+         "## Ablation: optimised with vs without EOT\n",
+         "| Patch | TSR, no transform | TSR, EOT eval |", "|---|---|---|"]
+    for f in cfg["patch"]["no_eot_sizes"]:
+        L.append(f"| {f:.0%}, with EOT | {_fmt(vals('adv_eot', f, 'none', 'tsr'))} | {_fmt(vals('adv_eot', f, 'eot', 'tsr'))} |")
+        L.append(f"| {f:.0%}, without EOT | {_fmt(vals('adv_noeot', f, 'none', 'tsr'))} | {_fmt(vals('adv_noeot', f, 'eot', 'tsr'))} |")
+    L += ["\n## Per-transform breakdown (TSR, one transform type at a time)\n",
+          "| Patch | " + " | ".join(TRANSFORM_TYPES) + " |", "|---|" + "---|" * len(TRANSFORM_TYPES)]
+    for f in sizes:
+        L.append(f"| EOT {f:.0%} | " + " | ".join(_fmt(vals("adv_eot", f, f"only:{t}", "tsr")) for t in TRANSFORM_TYPES) + " |")
+    for f in cfg["patch"]["no_eot_sizes"]:
+        L.append(f"| no-EOT {f:.0%} | " + " | ".join(_fmt(vals("adv_noeot", f, f"only:{t}", "tsr")) for t in TRANSFORM_TYPES) + " |")
+    L.append("| no patch (UMR) | " + " | ".join(_fmt(vals("none", 0.0, f"only:{t}", "umr")) for t in TRANSFORM_TYPES) + " |")
+    L.append(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass.")
+    (out_path(cfg, "results", "tables", f"{prefix}rq2_summary.md")).write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+
+    plt = _style()
+    # ---------------- Fig. 3: robustness to rotation and scale ----------------
+    pe = cfg["patch_eval"]
+    f10 = 0.10
+    series = [("adv_eot", "tsr", "EOT patch (10%)"), ("adv_noeot", "tsr", "no-EOT patch (10%)"),
+              ("noise", "tsr", "random-noise patch (10%)")]
+    fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.0), sharey=True)
+    for ax, (kind, sweep, train_rng, xlabel) in zip(axes, [
+            ("rotation", pe["rotation_sweep"], (-cfg["eot"]["rotation_deg"], cfg["eot"]["rotation_deg"]), "Rotation (degrees)"),
+            ("scale", pe["scale_sweep"], tuple(cfg["eot"]["scale"]), "Scale (1 = original size)")]):
+        ax.axvspan(*train_rng, color=GRID, alpha=0.6, lw=0)
+        ax.text(sum(train_rng) / 2, 101, "EOT training range", ha="center", va="bottom", fontsize=7, color=TEXT_2)
+        ends = []
+        for i, (ptype, metric, label) in enumerate(series):
+            stats = [vals(ptype, f10, f"{kind}={v}", metric) for v in sweep]
+            if not any(stats):
+                continue
+            xs_ = [v for v, s in zip(sweep, stats) if s]
+            mu = np.array([mean_std(s)[0] for s in stats if s])
+            sd = np.array([mean_std(s)[1] for s in stats if s])
+            ax.plot(xs_, mu, color=SERIES[i], marker=MARKERS[i], ls=LINESTYLES[i], label=label,
+                    markeredgecolor="white", markeredgewidth=1, markersize=5)
+            ax.fill_between(xs_, mu - sd, mu + sd, color=SERIES[i], alpha=0.15, lw=0)
+        ax.set_xlabel(xlabel)
+        ax.set_ylim(-2, 108)
+    axes[0].set_ylabel("Targeted success rate (%)")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.suptitle(f"Fig. 3: patch robustness to viewing changes (stop_test, mean ± std over {len(seeds)} seeds)",
+                 x=0.01, ha="left", fontsize=9.5, color=TEXT)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=7.5, frameon=False)
+    _save(fig, cfg, f"{prefix}fig3_robustness")
+    plt.close(fig)
+
+    # ---------------- Fig. 2: patches and patched Stop signs ----------------
+    ex_path = res / "examples" / f"{prefix}fig2_examples.npz"
+    if ex_path.exists():
+        z = np.load(ex_path)
+        keys = sorted([k[6:] for k in z.files if k.startswith("patch_")], key=int)
+        k = len(z["clean_eot"])
+        fig, axes = plt.subplots(len(keys) + 1, k + 1, figsize=((k + 1) * 1.05, (len(keys) + 1) * 1.25))
+        def show(a, img, title=None):
+            a.imshow(np.clip(img.astype(np.float32), 0, 1).transpose(1, 2, 0), interpolation="nearest")
+            a.set_xticks([]); a.set_yticks([]); a.grid(False)
+            for sp in a.spines.values():
+                sp.set_visible(False)
+            if title:
+                a.set_title(title, fontsize=6.5, color=TEXT)
+        axes[0, 0].axis("off")
+        axes[0, 0].text(0.5, 0.5, "no patch", ha="center", va="center", fontsize=8, color=TEXT_2)
+        for j in range(k):
+            show(axes[0, j + 1], z["clean_eot"][j], short_name(int(z["pred_clean_eot"][j])))
+        for r, key in enumerate(keys, start=1):
+            show(axes[r, 0], z[f"patch_{key}"])
+            axes[r, 0].set_ylabel(f"{key}% patch", fontsize=8, color=TEXT)
+            for j in range(k):
+                p = int(z[f"pred_{key}"][j])
+                show(axes[r, j + 1], z[f"img_{key}"][j], ("✓ " if p == cfg["data"]["target_class"] else "") + short_name(p))
+        fig.suptitle("Fig. 2: universal patches (seed 0) on held-out Stop signs under a random viewing condition\n"
+                     "(title = prediction; ✓ = attacker's target, Speed 80)", x=0.01, ha="left", fontsize=8.5, color=TEXT)
+        fig.tight_layout()
+        _save(fig, cfg, f"{prefix}fig2_patches")
+        plt.close(fig)
+
+
 def main() -> None:
     ap = base_argparser("Regenerate figures and tables from results/*.jsonl")
     ap.add_argument("--phase", type=int, required=True)
     args = ap.parse_args()
-    cfg = config_from_args(args)
-    if args.phase == 1:
-        cfg = config_from_args(type(args)(**{**vars(args), "config": [*args.config, "configs/eps_sweep.yaml"]}))
-        phase1(cfg, args.smoke)
-    else:
+    extra = {1: "configs/eps_sweep.yaml", 2: "configs/patch.yaml"}
+    if args.phase not in extra:
         raise SystemExit(f"phase {args.phase} figures not implemented yet")
+    args.config = [*args.config, extra[args.phase]]
+    cfg = config_from_args(args)
+    {1: phase1, 2: phase2}[args.phase](cfg, args.smoke)
 
 
 if __name__ == "__main__":

@@ -82,3 +82,49 @@ def pgd(model: nn.Module, x: torch.Tensor, y: torch.Tensor, eps: float, alpha: f
         grad = _input_grad(model, x_adv, y)
         x_adv = project_linf(x_adv + direction * alpha * grad.sign(), x_clean, eps)
     return x_adv.detach()
+
+
+# ----------------------------------------------------------------------------
+# Patches (Phase 2)
+# ----------------------------------------------------------------------------
+def patch_side(area_frac: float, image_size: int = 64) -> int:
+    """Side (px) of a square patch covering area_frac of the image:
+    2% -> 9 px, 5% -> 14 px, 10% -> 20 px, 15% -> 25 px at 64x64."""
+    return max(1, round((area_frac * image_size * image_size) ** 0.5))
+
+
+def sample_locations(n: int, side: int, image_size: int = 64, central_frac: float = 0.6,
+                     generator: torch.Generator | None = None) -> torch.Tensor:
+    """Top-left (row, col) of n patches, uniform such that the WHOLE patch lies in the
+    central `central_frac` of the image (where the sign is in GTSRB crops). Returns [n, 2] long."""
+    margin = round(image_size * (1 - central_frac) / 2)          # 13 px at 64x64, 60%
+    lo, hi = margin, image_size - margin - side                    # inclusive range for top-left
+    if hi < lo:
+        raise ValueError(f"patch side {side} does not fit in the central region")
+    return torch.randint(lo, hi + 1, (n, 2), generator=generator)
+
+
+def apply_patch(x: torch.Tensor, patch: torch.Tensor, loc: torch.Tensor) -> torch.Tensor:
+    """Paste `patch` [3,s,s] onto every image of x [N,3,H,W] at top-left loc [N,2].
+
+        x_patched = (1 - M) * x + M * P
+
+    where M is a binary mask (1 inside the patch square) and P is the patch placed on a
+    blank canvas. Differentiable w.r.t. `patch` (the slice assignment is recorded by
+    autograd), not w.r.t. the location.
+    """
+    n, _, h, w = x.shape
+    s = patch.shape[-1]
+    dev = x.device
+    loc = loc.to(dev)
+    ar = torch.arange(s, device=dev)
+    # index grids [n, s, s]: which image, which row, which column each patch pixel goes to
+    rows = (loc[:, 0, None] + ar)[:, :, None].expand(n, s, s)
+    cols = (loc[:, 1, None] + ar)[:, None, :].expand(n, s, s)
+    imgs = torch.arange(n, device=dev)[:, None, None].expand(n, s, s)
+    # out-of-place index_put is differentiable w.r.t. the values (the patch pixels);
+    # vectorised: one kernel for the whole batch instead of a Python loop over images
+    canvas = x.new_zeros(n, h, w, 3).index_put((imgs, rows, cols), patch.permute(1, 2, 0).expand(n, s, s, 3))
+    mask = x.new_zeros(n, h, w).index_put((imgs, rows, cols), x.new_ones(n, s, s))
+    canvas, mask = canvas.permute(0, 3, 1, 2), mask[:, None]
+    return x * (1 - mask) + canvas * mask
