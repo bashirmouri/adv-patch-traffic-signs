@@ -438,7 +438,7 @@ def phase3(cfg: dict, smoke: bool) -> None:
     def table(cond, title):
         L = [f"\n## {title}\n", "| Source ↓ / target → | " + " | ".join(NICE.get(x, x) for x in have_t) + " |",
              "|---|" + "---|" * len(have_t)]
-        for src in have_s + ["noise_control"]:
+        for src in have_s + ["noise_control", "no_patch"]:
             cells = []
             for tgt in have_t:
                 r = get(src, tgt, cond)
@@ -454,6 +454,8 @@ def phase3(cfg: dict, smoke: bool) -> None:
     L = [f"# RQ3: transferability of the {t['size']:.0%} EOT patch (TSR %, stop_test; {prefix or 'final'}; "
          f"single seed per source; wb = white-box)\n"]
     L += table("eot", "Table 2: TSR under random viewing conditions (EOT eval, n = 2,700)")
+    L.append("\n*no patch* = the clean Stop sign under the same viewing conditions: the floor that the "
+             "transforms alone produce.")
     L += table("none", "Table 2b: TSR without transforms (n = 270)")
 
     def mean_of(pairs):
@@ -474,6 +476,19 @@ def phase3(cfg: dict, smoke: bool) -> None:
     if wm == wm and wm > 0:
         L.append(f"- A black-box attacker keeps **{100 * sm / wm:.0f}%** (same architecture) and "
                  f"**{100 * cm / wm:.0f}%** (different architecture) of the white-box success rate.")
+    if sn and cn:
+        verdict = ("smaller than the spread between pairs, so it is **preliminary** (not a demonstrated effect)"
+                   if abs(sm - cm) < max(ss, cs) else "larger than the spread between pairs")
+        L.append(f"- Same- vs different-architecture gap: {sm - cm:+.1f} points, {verdict}.")
+    per_src = []
+    for src in have_s:
+        if src == "ensemble":
+            continue
+        v = [get(src, tgt)["tsr"] for tgt in have_t if tgt != src and get(src, tgt)]
+        if v:
+            per_src.append(f"{NICE.get(src, src)} {sum(v) / len(v):.1f}%")
+    if per_src:
+        L.append("- Mean transfer TSR to the other targets, by source: " + ", ".join(per_src) + ".")
     e = get("ensemble", "vgg11_s0")
     singles = [get(f"{m}_s{t['seed']}", "vgg11_s0") for m in ("resnet18", "mobilenetv2")]
     if e and all(singles):
@@ -489,7 +504,17 @@ def phase3(cfg: dict, smoke: bool) -> None:
     except FileNotFoundError:
         pass
     L += convergence_table(cfg, prefix)
-    L.append(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass.")
+    L.append(f"\n## Sanity checks: {len(checks) - n_fail}/{len(checks)} pass\n")
+    L += [f"- [{'PASS' if ok else 'FAIL'}] {name} ({detail})" for name, ok, detail in checks]
+    # A failed noise-control check is reported, never hidden: show how much of it the
+    # viewing conditions alone explain (same target, same draws, no patch at all).
+    for tgt in have_t:
+        nc, npa = get("noise_control", tgt), get("no_patch", tgt)
+        if nc and npa and nc["tsr"] > 1.0:
+            L.append(f"  - {NICE.get(tgt, tgt)}: noise patch {nc['tsr']:.2f}% vs no patch {npa['tsr']:.2f}% under the "
+                     f"same viewing conditions, so the transforms alone account for "
+                     f"{npa['tsr']:.2f} of the {nc['tsr']:.2f} points. The threshold (1%) was set before these "
+                     f"models existed and is kept as written.")
     out_path(cfg, "results", "tables", f"{prefix}rq3_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
 
