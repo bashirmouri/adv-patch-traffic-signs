@@ -1,0 +1,10 @@
+# Phase 2 follow-up (agreed 30 Nov): the 5% patch reached only 6.1 +- 8.5% TSR and 83-92% of
+# its pixels were saturated at 0/1. PDF rule: "first increase iterations ... move on after two
+# attempts". Both attempts re-optimise seed 0 at 5% and are evaluated under the SAME fixed draws
+# as the original (src/patch.py: eval_draws), so the comparison is paired.
+convergence:
+  seed: 0
+  size: 0.05
+  variants:
+    - {name: long, iters: 6000, param: clamp, lr: 0.01}      # attempt 1: 3x the iterations
+    - {name: sigmoid, iters: 6000, param: sigmoid, lr: 0.05}  # attempt 2: patch = sigmoid(w), no clip saturation

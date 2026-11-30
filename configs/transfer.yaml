@@ -1,0 +1,8 @@
+# Phase 3 / RQ3: does a patch optimised on one model fool models it never saw?
+transfer:
+  size: 0.10                       # the headline patch size from Phase 2
+  seed: 0                          # source patches are optimised on seed-0 models
+  source_models: [mobilenetv2, vgg11]   # the resnet18 seed-0 patch already exists (Phase 2)
+  ensemble: [resnet18, mobilenetv2]     # bonus: one patch optimised on both jointly, tested on VGG-11
+  # (model, seed) victims. resnet18 s1/s2 = same architecture, different weights.
+  targets: [[resnet18, 0], [resnet18, 1], [resnet18, 2], [mobilenetv2, 0], [vgg11, 0]]

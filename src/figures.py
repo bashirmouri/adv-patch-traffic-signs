@@ -358,16 +358,153 @@ def phase2(cfg: dict, smoke: bool) -> None:
         plt.close(fig)
 
 
+# ----------------------------------------------------------------------------
+# Phase 3 (+ Phase 2 convergence check)
+# ----------------------------------------------------------------------------
+NICE = {"resnet18_s0": "ResNet-18 s0", "resnet18_s1": "ResNet-18 s1", "resnet18_s2": "ResNet-18 s2",
+        "mobilenetv2_s0": "MobileNetV2", "vgg11_s0": "VGG-11", "ensemble": "Ensemble (R18+MBv2)",
+        "noise_control": "noise control", "no_patch": "no patch"}
+
+
+def convergence_table(cfg: dict, prefix: str) -> list[str]:
+    """Original 5% seed-0 patch vs the two re-optimised variants (same fixed draws)."""
+    res = out_path(cfg, "results", "")
+    path = res / f"{prefix}convergence.jsonl"
+    if not path.exists():
+        return []
+    c = cfg["convergence"]
+    conv = latest([r for r in read_jsonl(path) if r["exp"] == "convergence_eval"], ("variant", "condition"))
+    orig = latest([r for r in read_jsonl(res / f"{prefix}patch.jsonl") if r["exp"] == "patch_eval"
+                   and r["patch_type"] == "adv_eot" and r["seed"] == c["seed"] and abs(r["size"] - c["size"]) < 1e-9
+                   and r["condition"] in ("none", "eot")], ("condition",))
+    L = [f"\n## Convergence check: {c['size']:.0%} patch, seed {c['seed']} (single seed; same fixed draws)\n",
+         "| Variant | iterations | parameterisation | TSR, no transform | TSR, EOT eval | UMR, EOT eval | saturated pixels |",
+         "|---|---|---|---|---|---|---|"]
+    o = {r["condition"]: r for r in orig}
+    if "none" in o and "eot" in o:
+        L.append(f"| original (Phase 2) | {cfg['patch']['iters']} | clamp (lr {cfg['patch']['lr']}) | "
+                 f"{o['none']['tsr']:.1f} | {o['eot']['tsr']:.1f} | {o['eot']['umr']:.1f} | see Phase 2 |")
+    for v in c["variants"]:
+        r = {x["condition"]: x for x in conv if x["variant"] == v["name"]}
+        if "none" in r and "eot" in r:
+            L.append(f"| {v['name']} | {v['iters']} | {v['param']} (lr {v['lr']}) | {r['none']['tsr']:.1f} | "
+                     f"{r['eot']['tsr']:.1f} | {r['eot']['umr']:.1f} | {r['eot']['saturated_pct']:.0f}% |")
+    return L
+
+
+def phase3(cfg: dict, smoke: bool) -> None:
+    prefix = "smoke_" if smoke else ""
+    res = out_path(cfg, "results", "")
+    rows = latest([r for r in read_jsonl(res / f"{prefix}transfer.jsonl") if r["exp"] == "transfer_eval"],
+                  ("source", "target", "condition"))
+    t = cfg["transfer"]
+    targets = [f"{m}_s{s}" for m, s in t["targets"]]
+    sources = [f"resnet18_s{s}" for s in cfg["seeds"]] + [f"{m}_s{t['seed']}" for m in t["source_models"]] + ["ensemble"]
+    have_t = [x for x in targets if any(r["target"] == x for r in rows)]
+    have_s = [x for x in sources if any(r["source"] == x for r in rows)]
+
+    def get(src, tgt, cond="eot"):
+        for r in rows:
+            if r["source"] == src and r["target"] == tgt and r["condition"] == cond:
+                return r
+        return None
+
+    # ---------------- checks ----------------
+    checks = []
+    p2 = res / f"{prefix}patch.jsonl"
+    if p2.exists():
+        p2rows = latest([r for r in read_jsonl(p2) if r["exp"] == "patch_eval" and r["patch_type"] == "adv_eot"
+                         and abs(r["size"] - t["size"]) < 1e-9], ("seed", "condition"))
+        for s in cfg["seeds"]:
+            a = get(f"resnet18_s{s}", f"resnet18_s{s}")
+            b = next((r for r in p2rows if r["seed"] == s and r["condition"] == "eot"), None)
+            if a and b:
+                checks.append((f"white-box R18 s{s} reproduces Phase 2 exactly (paired draws)",
+                               abs(a["tsr"] - b["tsr"]) < 1e-9, f"{a['tsr']:.2f} vs {b['tsr']:.2f}"))
+    for tgt in have_t:
+        r = get("noise_control", tgt)
+        if r:
+            checks.append((f"noise control never transfers to {tgt} (TSR <= 1%)", r["tsr"] <= 1.0, f"{r['tsr']:.2f}%"))
+        r = get("no_patch", tgt, "none")
+        if r:
+            checks.append((f"{tgt}: clean Stop signs correct without patch (UMR <= 2%)", r["umr"] <= 2.0,
+                           f"{r['umr']:.2f}%"))
+    n_fail = sum(not ok for _, ok, _ in checks)
+    print(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass")
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  ({detail})")
+
+    # ---------------- Table 2 ----------------
+    def table(cond, title):
+        L = [f"\n## {title}\n", "| Source ↓ / target → | " + " | ".join(NICE.get(x, x) for x in have_t) + " |",
+             "|---|" + "---|" * len(have_t)]
+        for src in have_s + ["noise_control"]:
+            cells = []
+            for tgt in have_t:
+                r = get(src, tgt, cond)
+                if r is None:
+                    cells.append("—")
+                elif r["white_box"]:
+                    cells.append(f"**{r['tsr']:.1f}** (wb)")
+                else:
+                    cells.append(f"{r['tsr']:.1f}")
+            L.append(f"| {NICE.get(src, src)} | " + " | ".join(cells) + " |")
+        return L
+
+    L = [f"# RQ3: transferability of the {t['size']:.0%} EOT patch (TSR %, stop_test; {prefix or 'final'}; "
+         f"single seed per source; wb = white-box)\n"]
+    L += table("eot", "Table 2: TSR under random viewing conditions (EOT eval, n = 2,700)")
+    L += table("none", "Table 2b: TSR without transforms (n = 270)")
+
+    def mean_of(pairs):
+        v = [get(a, b)["tsr"] for a, b in pairs if get(a, b)]
+        return (mean_std(v), len(v)) if v else ((float("nan"), 0.0), 0)
+
+    r18 = [f"resnet18_s{s}" for s in cfg["seeds"]]
+    wb = [(x, x) for x in r18] + [(f"{m}_s{t['seed']}", f"{m}_s{t['seed']}") for m in t["source_models"]]
+    same_arch = [(a, b) for a in r18 for b in r18 if a != b]
+    cross_arch = [(a, b) for a in have_s if a != "ensemble" for b in have_t if a.split("_")[0] != b.split("_")[0]]
+    (wm, ws), wn = mean_of(wb)
+    (sm, ss), sn = mean_of(same_arch)
+    (cm, cs), cn = mean_of(cross_arch)
+    L += ["\n## Summary (EOT eval TSR, mean ± std over (source, target) pairs)\n",
+          f"- White-box (diagonal), {wn} pairs: **{wm:.1f} ± {ws:.1f}%**",
+          f"- Same architecture, different weights (ResNet-18 seed i → seed j, i ≠ j), {sn} pairs: **{sm:.1f} ± {ss:.1f}%**",
+          f"- Different architecture, {cn} pairs: **{cm:.1f} ± {cs:.1f}%**"]
+    if wm == wm and wm > 0:
+        L.append(f"- A black-box attacker keeps **{100 * sm / wm:.0f}%** (same architecture) and "
+                 f"**{100 * cm / wm:.0f}%** (different architecture) of the white-box success rate.")
+    e = get("ensemble", "vgg11_s0")
+    singles = [get(f"{m}_s{t['seed']}", "vgg11_s0") for m in ("resnet18", "mobilenetv2")]
+    if e and all(singles):
+        L.append(f"- Ensemble (ResNet-18 + MobileNetV2) → VGG-11: **{e['tsr']:.1f}%** vs single sources "
+                 f"{singles[0]['tsr']:.1f}% (ResNet-18) and {singles[1]['tsr']:.1f}% (MobileNetV2).")
+    try:
+        tr = latest([r for r in read_jsonl(res / f"{prefix}train.jsonl") if not r["adv"]], ("model", "seed", "adv"))
+        accs = []
+        for r in tr:
+            key = "{}_s{}".format(r["model"], r["seed"])
+            accs.append("{} {:.2f}%".format(NICE.get(key, key), r["clean_acc"]))
+        L.append("\nClean test accuracy of the models: " + ", ".join(accs) + ".")
+    except FileNotFoundError:
+        pass
+    L += convergence_table(cfg, prefix)
+    L.append(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass.")
+    out_path(cfg, "results", "tables", f"{prefix}rq3_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+
+
 def main() -> None:
     ap = base_argparser("Regenerate figures and tables from results/*.jsonl")
     ap.add_argument("--phase", type=int, required=True)
     args = ap.parse_args()
-    extra = {1: "configs/eps_sweep.yaml", 2: "configs/patch.yaml"}
+    extra = {1: ["configs/eps_sweep.yaml"], 2: ["configs/patch.yaml"],
+             3: ["configs/patch.yaml", "configs/transfer.yaml", "configs/convergence.yaml"]}
     if args.phase not in extra:
         raise SystemExit(f"phase {args.phase} figures not implemented yet")
-    args.config = [*args.config, extra[args.phase]]
+    args.config = [*args.config, *extra[args.phase]]
     cfg = config_from_args(args)
-    {1: phase1, 2: phase2}[args.phase](cfg, args.smoke)
+    {1: phase1, 2: phase2, 3: phase3}[args.phase](cfg, args.smoke)
 
 
 if __name__ == "__main__":
