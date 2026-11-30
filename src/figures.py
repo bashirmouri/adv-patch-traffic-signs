@@ -236,11 +236,15 @@ def phase2(cfg: dict, smoke: bool) -> None:
     if none_clean is not None:
         checks.append(("no patch, no transform: Stop correctly classified (UMR <= 2%)", none_clean <= 2.0,
                        f"UMR {none_clean:.2f}%"))
+    # Gate (PDF "done when"): the 10% patch must clearly beat both controls. For the other
+    # sizes a failure is a RESULT (the patch is too small), not a bug -> reported as notes.
+    notes = []
     for f in sizes:
         adv, noise, grey = m("adv_eot", f, "eot", "tsr"), m("noise", f, "eot", "tsr"), m("grey", f, "eot", "tsr")
         if None not in (adv, noise, grey):
-            checks.append((f"{f:.0%}: adversarial TSR > both controls (EOT eval)", adv > max(noise, grey) + 5,
-                           f"{adv:.1f} vs noise {noise:.1f} / grey {grey:.1f}"))
+            item = (f"{f:.0%}: adversarial TSR > both controls + 5 pts (EOT eval)", adv > max(noise, grey) + 5,
+                    f"{adv:.1f} vs noise {noise:.1f} / grey {grey:.1f}")
+            (checks if abs(f - 0.10) < 1e-9 else notes).append(item)
     for f in cfg["patch"]["no_eot_sizes"]:
         a, b = m("adv_eot", f, "eot", "tsr"), m("adv_noeot", f, "eot", "tsr")
         if None not in (a, b):
@@ -250,6 +254,8 @@ def phase2(cfg: dict, smoke: bool) -> None:
     print(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass")
     for name, ok, detail in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}  ({detail})")
+    for name, ok, detail in notes:
+        print(f"  [NOTE: {'yes' if ok else 'no'}] {name}  ({detail})")
 
     # ---------------- Table 1 + ablation + breakdown ----------------
     hdr = "| | " + " | ".join(f"{f:.0%}" for f in sizes) + " |"
