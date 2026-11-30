@@ -27,9 +27,21 @@ def _check_eval(model: nn.Module) -> None:
         raise RuntimeError("Attack called with model in train() mode; call model.eval() first.")
 
 
-def _input_grad(model: nn.Module, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """Gradient of the summed cross-entropy loss w.r.t. the input pixels."""
+def _input_grad(model: nn.Module, x: torch.Tensor, y: torch.Tensor, amp: bool = False) -> torch.Tensor:
+    """Gradient of the summed cross-entropy loss w.r.t. the input pixels.
+
+    amp=True (adversarial training on a GPU only): forward/backward in float16 for speed.
+    The loss is multiplied by 1024 first - this does not change the SIGN of any gradient
+    entry (all attacks only use the sign), but stops tiny gradients underflowing to 0 in
+    float16. If the result is not finite (overflow), the step is recomputed in float32.
+    """
     x = x.detach().requires_grad_(True)
+    if amp and x.is_cuda:
+        with torch.autocast(device_type="cuda", dtype=torch.float16):
+            loss = F.cross_entropy(model(x), y, reduction="sum") * 1024.0
+        (grad,) = torch.autograd.grad(loss, x)
+        if torch.isfinite(grad).all():
+            return grad
     loss = F.cross_entropy(model(x), y, reduction="sum")
     (grad,) = torch.autograd.grad(loss, x)
     return grad
@@ -62,7 +74,7 @@ def project_linf(x_adv: torch.Tensor, x_clean: torch.Tensor, eps: float) -> torc
 
 
 def pgd(model: nn.Module, x: torch.Tensor, y: torch.Tensor, eps: float, alpha: float,
-        steps: int, random_start: bool = True, targeted: bool = False) -> torch.Tensor:
+        steps: int, random_start: bool = True, targeted: bool = False, amp: bool = False) -> torch.Tensor:
     """Projected Gradient Descent, L-inf (Madry et al., 2018).
 
         x_0     = x + U(-eps, eps)            (random start, then projected)
@@ -79,7 +91,7 @@ def pgd(model: nn.Module, x: torch.Tensor, y: torch.Tensor, eps: float, alpha: f
     else:
         x_adv = x_clean.clone()
     for _ in range(steps):
-        grad = _input_grad(model, x_adv, y)
+        grad = _input_grad(model, x_adv, y, amp)
         x_adv = project_linf(x_adv + direction * alpha * grad.sign(), x_clean, eps)
     return x_adv.detach()
 

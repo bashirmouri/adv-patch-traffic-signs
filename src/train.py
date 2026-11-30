@@ -97,7 +97,8 @@ def train(cfg: dict, seed: int, smoke: bool = False) -> dict:
                 # Attack generated in eval mode so BatchNorm statistics are not
                 # updated with adversarial batches during the 7 attack steps.
                 model.eval()
-                xb = pgd(model, xb, yb, t["adv_eps"], t["adv_alpha"], t["adv_steps"], random_start=True)
+                xb = pgd(model, xb, yb, t["adv_eps"], t["adv_alpha"], t["adv_steps"], random_start=True,
+                         amp=use_amp)  # fp16 attack steps: ~3x faster on a T4 (see attacks._input_grad)
                 model.train()
             if device.type == "cuda":
                 xb = xb.contiguous(memory_format=torch.channels_last)

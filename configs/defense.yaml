@@ -1,0 +1,26 @@
+# Phase 4 / RQ4: do the defenses really help, once the attacker adapts to them?
+# Defense A (PGD adversarial training) is trained by src/train.py:
+#   python -m src.train --config configs/train.yaml --seed 0 --set train.adv=true train.epochs=15
+# Everything else: python -m src.defense_eval --config configs/patch.yaml configs/defense.yaml
+defense:
+  size: 0.10                 # the headline 10% EOT patch from Phase 2
+  seeds: [0, 1, 2]           # ResNet-18 seeds for "no defense" and the preprocessing defenses (B1, B2)
+  adv_seed: 0                # Defense A: adversarially trained ResNet-18, seed 0 only (single seed, as in the PDF)
+  jpeg_quality: 50
+  median_kernel: 3
+  # Adaptive attacks per preprocessing defense. Table 3 reports the STRONGEST one (worst case for the defender).
+  #   bpda  - real defense in the forward pass, identity in the backward pass
+  #   exact - the defense's own gradient (only possible for the median filter; JPEG has none)
+  adaptive: {jpeg: [bpda], median: [bpda, exact]}
+  pgd:                       # L-inf column of Table 3 (same subset and settings as Phase 1)
+    eps_255: 8
+    steps: 50
+    alpha_frac: 0.25
+    n_images: 2000
+    subset_seed: 1234
+    batch_size: 500          # same as Phase 1, so the no-defense row can reproduce its PGD-50 number
+  unbounded:                 # sanity check for every adaptive attack: eps = 1 must reach ~0% accuracy
+    eps: 1.0
+    alpha: 0.01
+    steps: 100
+    n_images: 500

@@ -519,17 +519,225 @@ def phase3(cfg: dict, smoke: bool) -> None:
     print("\n".join(L))
 
 
+# ----------------------------------------------------------------------------
+# Phase 4
+# ----------------------------------------------------------------------------
+DEF_ORDER = ["none", "adv_training", "jpeg", "median"]
+DEF_NICE = {"none": "No defense", "adv_training": "A: PGD adversarial training",
+            "jpeg": "B1: JPEG (q = 50)", "median": "B2: median filter 3×3"}
+DEF_SHORT = {"none": "No defense\n(white-box)", "adv_training": "A: adv.\ntraining", "jpeg": "B1: JPEG\nq = 50",
+             "median": "B2: median\n3×3"}
+
+
+def phase4(cfg: dict, smoke: bool) -> None:
+    prefix = "smoke_" if smoke else ""
+    res = out_path(cfg, "results", "")
+    rows = read_jsonl(res / f"{prefix}defense.jsonl")
+    clean = latest([r for r in rows if r["exp"] == "defense_clean"], ("defense", "seed"))
+    pgd = latest([r for r in rows if r["exp"] == "defense_pgd"], ("defense", "seed", "mode", "variant"))
+    unb = latest([r for r in rows if r["exp"] == "defense_unbounded"], ("defense", "variant"))
+    pev = latest([r for r in rows if r["exp"] == "defense_patch_eval"], ("defense", "seed", "patch", "condition"))
+    defenses = [d for d in DEF_ORDER if any(r["defense"] == d for r in clean + pev)]
+    adaptive_variants = {"adv_training": ["whitebox"], **cfg["defense"]["adaptive"]}
+
+    def seeds_of(d):
+        return sorted({r["seed"] for r in pev + clean if r["defense"] == d})
+
+    def patch(d, s, name, cond="eot", key="tsr"):
+        r = next((r for r in pev if r["defense"] == d and r["seed"] == s and r["patch"] == name
+                  and r["condition"] == cond), None)
+        return None if r is None else r[key]
+
+    def pgd_acc(d, s, mode, variant):
+        r = next((r for r in pgd if r["defense"] == d and r["seed"] == s and r["mode"] == mode
+                  and r["variant"] == variant), None)
+        return None if r is None else r["robust_acc"]
+
+    # Per defense: lists over seeds. "adaptive" = the STRONGEST adaptive variant for that seed
+    # (highest patch TSR / lowest PGD accuracy): the defender is judged by its worst case.
+    S = {}
+    for d in defenses:
+        sd = seeds_of(d)
+        av = adaptive_variants.get(d, [])
+        S[d] = {
+            "seeds": sd,
+            "clean": [r["clean_acc"] for r in clean if r["defense"] == d],
+            "pgd_na": [v for s in sd if (v := pgd_acc(d, s, "whitebox" if d == "none" else "nonadaptive",
+                                                       "pgd" if d == "none" else "transfer")) is not None],
+            "pgd_ad": [min(vs) for s in sd if (vs := [v for a in av if (v := pgd_acc(d, s, "adaptive", a)) is not None])],
+            "tsr_na": [v for s in sd if (v := patch(d, s, "nonadaptive")) is not None],
+            "tsr_ad": [max(vs) for s in sd if (vs := [v for a in av if (v := patch(d, s, f"adaptive_{a}")) is not None])],
+        }
+
+    # ---------------- checks ----------------
+    checks = []
+    p2 = latest([r for r in read_jsonl(res / f"{prefix}patch.jsonl") if r["exp"] == "patch_eval"
+                 and r["patch_type"] == "adv_eot" and abs(r["size"] - cfg["defense"]["size"]) < 1e-9
+                 and r["condition"] == "eot"], ("seed",)) if (res / f"{prefix}patch.jsonl").exists() else []
+    for s in seeds_of("none"):
+        a, b = patch("none", s, "nonadaptive"), next((r["tsr"] for r in p2 if r["seed"] == s), None)
+        if a is not None and b is not None:
+            checks.append((f"no defense s{s}: patch TSR reproduces Phase 2 exactly", abs(a - b) < 1e-9,
+                           f"{a:.2f} vs {b:.2f}"))
+    if (res / f"{prefix}eps_sweep.jsonl").exists():
+        p1 = latest([r for r in read_jsonl(res / f"{prefix}eps_sweep.jsonl") if r["exp"] == "eps_sweep"
+                     and r["attack"] == "PGD-50" and r["eps_255"] == cfg["defense"]["pgd"]["eps_255"]], ("seed",))
+        for s in seeds_of("none"):
+            a, b = pgd_acc("none", s, "whitebox", "pgd"), next((r["robust_acc"] for r in p1 if r["seed"] == s), None)
+            if a is not None and b is not None:
+                checks.append((f"no defense s{s}: PGD-50 matches Phase 1 within 1 point", abs(a - b) <= 1.0,
+                               f"{a:.2f} vs {b:.2f}"))
+    for d in defenses:
+        if d == "none":
+            continue
+        t = S[d]
+        if t["tsr_na"] and t["tsr_ad"]:
+            a, b = np.mean(t["tsr_ad"]), np.mean(t["tsr_na"])
+            checks.append((f"{d}: adaptive patch at least as strong as non-adaptive (TSR)", a >= b - 1.0,
+                           f"{a:.1f} vs {b:.1f}"))
+        if t["pgd_na"] and t["pgd_ad"]:
+            a, b = np.mean(t["pgd_ad"]), np.mean(t["pgd_na"])
+            checks.append((f"{d}: adaptive PGD at least as strong as non-adaptive (accuracy)", a <= b + 1.0,
+                           f"{a:.1f} vs {b:.1f}"))
+    for r in unb:
+        checks.append((f"unbounded {r['defense']}/{r['variant']} PGD reaches <= 5% accuracy", r["robust_acc"] <= 5.0,
+                       f"{r['robust_acc']:.2f}%"))
+    if "adv_training" in S and S["adv_training"]["pgd_ad"] and S["none"]["pgd_na"]:
+        a, b = S["adv_training"]["pgd_ad"][0], float(np.mean(S["none"]["pgd_na"]))
+        checks.append(("adv. training worked: white-box PGD-50 accuracy >= undefended + 20 points", a >= b + 20,
+                       f"{a:.1f} vs {b:.1f}"))
+    for d in defenses:
+        for s in S[d]["seeds"]:
+            u = patch(d, s, "no_patch", "none", "umr")
+            if u is not None:
+                checks.append((f"{d} s{s}: clean Stop signs correct without patch (UMR <= 2%)", u <= 2.0, f"{u:.2f}%"))
+            # Set before seeing Phase 4 data, using the Phase 3 lesson: compare the noise patch to the
+            # no-patch floor of the SAME system, not to an absolute 1%.
+            nc, npa = patch(d, s, "noise_control"), patch(d, s, "no_patch")
+            if nc is not None and npa is not None:
+                checks.append((f"{d} s{s}: noise patch within 1 point of the no-patch floor (TSR)", nc <= npa + 1.0,
+                               f"{nc:.2f}% vs {npa:.2f}%"))
+    n_fail = sum(not ok for _, ok, _ in checks)
+    print(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass")
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  ({detail})")
+
+    # ---------------- Table 3 ----------------
+    def seeds_note(d):
+        n = len(S[d]["seeds"])
+        return f"{n} seeds" if n > 1 else "single seed"
+
+    L = [f"# RQ4: defenses vs non-adaptive and adaptive attackers ({prefix or 'final'}; ResNet-18; "
+         f"PGD-50 at ε = {cfg['defense']['pgd']['eps_255']}/255 on the fixed 2,000-image test subset; "
+         f"10% EOT patch on stop_test under random viewing conditions; mean ± std over seeds, %)\n",
+         "## Table 3\n",
+         "| Defense | seeds | Clean acc. | PGD-50 acc., non-adaptive | PGD-50 acc., adaptive | "
+         "Patch TSR, non-adaptive | Patch TSR, adaptive |",
+         "|---|---|---|---|---|---|---|"]
+    for d in defenses:
+        t = S[d]
+        ad_pgd = "— (white-box = non-adaptive)" if d == "none" else _fmt(t["pgd_ad"])
+        ad_tsr = "—" if d == "none" else _fmt(t["tsr_ad"])
+        L.append(f"| {DEF_NICE[d]} | {seeds_note(d)} | {_fmt(t['clean'])} | {_fmt(t['pgd_na'])} | {ad_pgd} | "
+                 f"{_fmt(t['tsr_na'])} | {ad_tsr} |")
+    L += ["",
+          "*Non-adaptive* = the attacker ignores the defense: PGD / the Phase 2 patch are optimised on the "
+          "undefended ResNet-18 of the same seed, then fed to the defended system. *Adaptive* = optimised "
+          "through the defense (A: white-box on the robust model; B: BPDA, and for the median filter also its "
+          "exact gradient), strongest variant per seed. Clean accuracy: full test set (12,630 images)."]
+
+    # ---------------- Table 3b: every variant ----------------
+    L += ["\n## Table 3b: every attack variant (patch: TSR / UMR under random viewing, TSR with no transform)\n",
+          "| Defense | Patch | TSR, EOT eval | UMR, EOT eval | TSR, no transform |", "|---|---|---|---|---|"]
+    for d in defenses:
+        names = ["nonadaptive"] + [f"adaptive_{a}" for a in adaptive_variants.get(d, [])] + ["noise_control", "no_patch"]
+        for nm in names:
+            vals = [(patch(d, s, nm), patch(d, s, nm, key="umr"), patch(d, s, nm, "none")) for s in S[d]["seeds"]]
+            vals = [v for v in vals if v[0] is not None]
+            if vals:
+                L.append(f"| {DEF_NICE[d]} | {nm.replace('_', ' ')} | {_fmt([v[0] for v in vals])} | "
+                         f"{_fmt([v[1] for v in vals])} | {_fmt([v[2] for v in vals])} |")
+    L += ["\n| Defense | PGD-50 attack | robust acc. |", "|---|---|---|"]
+    for d in defenses:
+        for mode, var in ([("whitebox", "pgd")] if d == "none" else
+                          [("nonadaptive", "transfer")] + [("adaptive", a) for a in adaptive_variants.get(d, [])]):
+            v = [x for s in S[d]["seeds"] if (x := pgd_acc(d, s, mode, var)) is not None]
+            if v:
+                L.append(f"| {DEF_NICE[d]} | {mode} ({var}) | {_fmt(v)} |")
+    if unb:
+        L += ["\nUnbounded sanity check (ε = 1, seed 0; every working attack must reach ~0%): " +
+              ", ".join(f"{r['defense']}/{r['variant']} {r['robust_acc']:.1f}%" for r in unb) + "."]
+
+    # ---------------- what the non-adaptive column hides ----------------
+    L.append("\n## Non-adaptive vs adaptive (patch TSR, EOT eval)\n")
+    for d in defenses:
+        t = S[d]
+        if d == "none" or not (t["tsr_na"] and t["tsr_ad"]):
+            continue
+        na, ad = float(np.mean(t["tsr_na"])), float(np.mean(t["tsr_ad"]))
+        base = float(np.mean(S["none"]["tsr_na"])) if S.get("none", {}).get("tsr_na") else float("nan")
+        L.append(f"- {DEF_NICE[d]}: {na:.1f}% non-adaptive → **{ad:.1f}%** adaptive "
+                 f"(no defense: {base:.1f}%). The non-adaptive number understates the attacker by {ad - na:+.1f} points.")
+    L.append(f"\n## Sanity checks: {len(checks) - n_fail}/{len(checks)} pass\n")
+    L += [f"- [{'PASS' if ok else 'FAIL'}] {name} ({detail})" for name, ok, detail in checks]
+    out_path(cfg, "results", "tables", f"{prefix}rq4_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+
+    # ---------------- Fig. 4 ----------------
+    plt = _style()
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 3.4))
+    xs = np.arange(len(defenses))
+    w = 0.36
+    panels = [("tsr_na", "tsr_ad", "(a) 10% patch, Stop → Speed 80", "Targeted success rate (%)\n(higher = attack wins)"),
+              ("pgd_na", "pgd_ad", "(b) PGD-50, ε = 8/255", "Accuracy (%)\n(higher = defense wins)")]
+    for ax, (kn, ka, title, ylabel) in zip(axes, panels):
+        for j, (key, lab, col, hatch, off) in enumerate([(kn, "non-adaptive attacker", SERIES[0], None, -w / 2),
+                                                         (ka, "adaptive attacker", SERIES[1], "///", w / 2)]):
+            for i, d in enumerate(defenses):
+                v = S[d][key] if not (d == "none" and key == ka) else []
+                if not v:
+                    continue
+                m, sd = mean_std(v) if len(v) > 1 else (v[0], 0.0)
+                # no-defense row: the attacker is white-box either way -> one centred bar
+                x = i if d == "none" else i + off
+                ax.bar(x, m, w - 0.02, color=col, hatch=hatch, edgecolor="white", linewidth=0,
+                       label=lab if i == len(defenses) - 1 or (d == "none" and j == 0) else None)
+                if len(v) > 1:
+                    ax.errorbar(x, m, yerr=sd, color=TEXT, capsize=2.5, lw=1)
+                ax.annotate(f"{m:.0f}", (x, m + (sd if len(v) > 1 else 0)), xytext=(0, 2),
+                            textcoords="offset points", ha="center", va="bottom", fontsize=7, color=TEXT)
+        if kn == "pgd_na":   # rigor checklist: clean accuracy next to every robust accuracy
+            cl = [float(np.mean(S[d]["clean"])) if S[d]["clean"] else np.nan for d in defenses]
+            ax.scatter(xs, cl, marker="D", s=22, color=TEXT_2, zorder=5, label="clean accuracy")
+        ax.set_xticks(xs, [DEF_SHORT[d] for d in defenses])
+        ax.set_ylim(0, 108)
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, loc="left")
+        ax.grid(axis="x", visible=False)
+    handles, labels = [], []
+    for ax in axes:
+        for h, l in zip(*ax.get_legend_handles_labels()):
+            if l not in labels:
+                handles.append(h); labels.append(l)
+    fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=7.5, frameon=False,
+               bbox_to_anchor=(0.5, -0.06))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    _save(fig, cfg, f"{prefix}fig4_defenses")
+    plt.close(fig)
+
+
 def main() -> None:
     ap = base_argparser("Regenerate figures and tables from results/*.jsonl")
     ap.add_argument("--phase", type=int, required=True)
     args = ap.parse_args()
     extra = {1: ["configs/eps_sweep.yaml"], 2: ["configs/patch.yaml"],
-             3: ["configs/patch.yaml", "configs/transfer.yaml", "configs/convergence.yaml"]}
+             3: ["configs/patch.yaml", "configs/transfer.yaml", "configs/convergence.yaml"],
+             4: ["configs/patch.yaml", "configs/defense.yaml"]}
     if args.phase not in extra:
         raise SystemExit(f"phase {args.phase} figures not implemented yet")
     args.config = [*args.config, *extra[args.phase]]
     cfg = config_from_args(args)
-    {1: phase1, 2: phase2, 3: phase3}[args.phase](cfg, args.smoke)
+    {1: phase1, 2: phase2, 3: phase3, 4: phase4}[args.phase](cfg, args.smoke)
 
 
 if __name__ == "__main__":
