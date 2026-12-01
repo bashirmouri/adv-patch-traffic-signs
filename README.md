@@ -22,7 +22,7 @@ python -m src.data      # downloads GTSRB, caches 64x64 tensors, saves sanity fi
 pytest -q
 ```
 
-GPU experiments run on Google Colab via [`notebooks/colab_runner.ipynb`](notebooks/colab_runner.ipynb).
+GPU experiments run on Google Colab via [`notebooks/colab_runner.ipynb`](notebooks/colab_runner.ipynb), or on Kaggle via [`notebooks/kaggle_runner.ipynb`](notebooks/kaggle_runner.ipynb) (same scripts; inputs from a Kaggle dataset instead of Google Drive).
 
 ## Ethics
 
