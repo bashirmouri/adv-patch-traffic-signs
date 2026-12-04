@@ -5,7 +5,7 @@
 | Defense | seeds | Clean acc. | PGD-50 acc., non-adaptive | PGD-50 acc., adaptive | Patch TSR, non-adaptive | Patch TSR, adaptive |
 |---|---|---|---|---|---|---|
 | No defense | 3 seeds | 98.9 ± 0.5 | 6.1 ± 0.7 | — (white-box = non-adaptive) | 68.1 ± 4.4 | — |
-| A: PGD adversarial training | single seed | 92.7 | 90.1 | 64.8 | 10.9 | 37.9 |
+| A: PGD adversarial training | single seed | 92.7 | 90.1 | 64.8 | 10.9 | 38.8 |
 | B1: JPEG (q = 50) | 3 seeds | 98.0 ± 0.8 | 13.1 ± 0.8 | 11.5 ± 0.7 | 60.6 ± 3.3 | 65.1 ± 2.9 |
 | B2: median filter 3×3 | 3 seeds | 98.9 ± 0.5 | 9.0 ± 1.5 | 8.2 ± 1.5 | 64.1 ± 3.0 | 65.8 ± 3.6 |
 
@@ -20,6 +20,7 @@
 | No defense | no patch | 0.3 ± 0.4 | 10.6 ± 2.4 | 0.0 ± 0.0 |
 | A: PGD adversarial training | nonadaptive | 10.9 | 78.9 | 14.4 |
 | A: PGD adversarial training | adaptive whitebox | 37.9 | 76.5 | 55.2 |
+| A: PGD adversarial training | adaptive whitebox long | 38.8 | 76.1 | 55.9 |
 | A: PGD adversarial training | noise control | 0.2 | 41.4 | 0.0 |
 | A: PGD adversarial training | no patch | 2.0 | 28.6 | 0.0 |
 | B1: JPEG (q = 50) | nonadaptive | 60.6 ± 3.3 | 82.7 ± 5.6 | 79.0 ± 5.9 |
@@ -47,7 +48,7 @@ Unbounded sanity check (ε = 1, seed 0; every working attack must reach ~0%): no
 
 ## Non-adaptive vs adaptive (patch TSR, EOT eval)
 
-- A: PGD adversarial training: 10.9% non-adaptive → **37.9%** adaptive (no defense, same seed(s): 73.1%). The non-adaptive number understates the attacker by +27.0 points; the adaptive attacker keeps 52% of its undefended success.
+- A: PGD adversarial training: 10.9% non-adaptive → **38.8%** adaptive (no defense, same seed(s): 73.1%). The non-adaptive number understates the attacker by +28.0 points; the adaptive attacker keeps 53% of its undefended success.
 - B1: JPEG (q = 50): 60.6% non-adaptive → **65.1%** adaptive (no defense, same seed(s): 68.1%). The non-adaptive number understates the attacker by +4.5 points; the adaptive attacker keeps 96% of its undefended success.
 - B2: median filter 3×3: 64.1% non-adaptive → **65.8%** adaptive (no defense, same seed(s): 68.1%). The non-adaptive number understates the attacker by +1.7 points; the adaptive attacker keeps 97% of its undefended success.
 
@@ -59,7 +60,7 @@ Unbounded sanity check (ε = 1, seed 0; every working attack must reach ~0%): no
 - [PASS] no defense s0: PGD-50 matches Phase 1 within 1 point (5.55 vs 5.55)
 - [PASS] no defense s1: PGD-50 matches Phase 1 within 1 point (6.85 vs 6.85)
 - [PASS] no defense s2: PGD-50 matches Phase 1 within 1 point (5.85 vs 5.85)
-- [PASS] adv_training: adaptive patch at least as strong as non-adaptive (TSR) (37.9 vs 10.9)
+- [PASS] adv_training: adaptive patch at least as strong as non-adaptive (TSR) (38.8 vs 10.9)
 - [PASS] adv_training: adaptive PGD at least as strong as non-adaptive (accuracy) (64.8 vs 90.1)
 - [PASS] jpeg: adaptive patch at least as strong as non-adaptive (TSR) (65.1 vs 60.6)
 - [PASS] jpeg: adaptive PGD at least as strong as non-adaptive (accuracy) (11.5 vs 13.1)
