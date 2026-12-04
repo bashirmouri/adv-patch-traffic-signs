@@ -1,0 +1,51 @@
+# Phase 5 / RQ5: from misclassification to driving behaviour.
+# A car approaches a Stop sign; each frame is classified; a rule-based controller reacts.
+#   python -m src.planner --config configs/patch.yaml configs/planner.yaml
+planner:
+  seeds: [0, 1, 2]           # victim = ResNet-18 seed s, attacked with its own Phase 2 EOT patch (white-box)
+  runs: 50                   # approaches per (seed, patch size, k)  -> 150 per configuration
+  patch_sizes: [0.0, 0.02, 0.05, 0.10, 0.15]   # 0 = clean sign
+  k: [1, 3, 5]               # temporal smoothing: decide on the majority label of the last k frames
+  dt: 0.1                    # s between camera frames (10 fps)
+  t_max: 40                  # s, safety cap (a run normally ends long before)
+  base_seed: 90000           # per-run randomness = base_seed + 1000*seed + run: identical across sizes and k (paired)
+
+  vehicle:
+    v0_kmh: 50
+    d0: 60                   # m from the stop line at t = 0 ...
+    d0_jitter: 3             # ... +- this (uniform)
+    after_line: 20           # m simulated past the line before a run that did not stop ends
+
+  camera:
+    # apparent scale of the sign in the 64x64 frame: scale = d_ref / d, capped at 1 (the sign fills the
+    # frame like a dataset crop from d_ref onwards). Calibrated on stop_test: clean Stop is recognised from
+    # scale ~0.55-0.6, i.e. from ~45-49 m, enough to stop comfortably from 50 km/h.
+    d_ref: 27                # m
+    min_scale: 0.5           # the detector reports the sign only from this apparent size (>= 32 px) -> d <= 54 m
+    d_blind: 3               # m: closer than this the sign has left the camera's view
+
+  render:                    # light per-run lighting + per-frame jitter (much milder than the EOT training range)
+    # Calibrated so the CLEAN car stops in ~100% of runs (PDF requirement). At +-0.15 / [0.85, 1.15] the
+    # clean classifier misreads some dim Stop signs (2/30 clean failures on seed 0, calibration 4 Dec), so
+    # that harsher setting is run separately as a sensitivity check (below), not hidden.
+    brightness: 0.08         # per run, uniform [-x, x]
+    contrast: [0.9, 1.1]     # per run
+    jitter_rotation_deg: 3   # per frame
+    jitter_brightness: 0.03  # per frame, on top of the run's lighting
+    blur_sigma: [0.0, 0.6]   # per frame
+    noise_std: 0.02          # per frame, uniform [0, x]
+
+  controller:
+    stop_margin: 0.5         # m: on "Stop", brake to rest this far before the line: a = v^2 / (2 (d - margin))
+    a_max: 6.0               # m/s^2: firmest braking the controller commands
+    a_acc: 2.0               # m/s^2: accelerating towards a higher speed limit
+    a_dec: 3.0               # m/s^2: slowing towards a lower speed limit
+    tau: 1.0                 # s: speed-tracking time constant
+  a_emergency: 8.0           # m/s^2: overrun metric = v_line^2 / (2 a_emergency) (distance into the junction
+                             #   even if full emergency braking started exactly at the line)
+  traces: true               # save every run's speed/distance/decision per frame (Fig. 5)
+  sensitivity:               # same runs (same random draws, rescaled) under harsher lighting
+    brightness: 0.15
+    contrast: [0.85, 1.15]
+    patch_sizes: [0.0, 0.05, 0.10]
+    k: [1, 5]

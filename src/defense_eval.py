@@ -43,7 +43,13 @@ from src.utils import (ResultsLogger, accuracy, base_argparser, config_from_args
                        set_seed)
 
 # Stable index per adaptive attack -> distinct, reproducible random seeds.
-VARIANT_ID = {("adv_training", "whitebox"): 1, ("jpeg", "bpda"): 2, ("median", "bpda"): 3, ("median", "exact"): 4}
+VARIANT_ID = {("adv_training", "whitebox"): 1, ("jpeg", "bpda"): 2, ("median", "bpda"): 3, ("median", "exact"): 4,
+              ("adv_training", "whitebox_long"): 5}
+
+
+def is_long(variant: str) -> bool:
+    """*_long variants re-run the PATCH attack with more iterations; PGD is unchanged, so they are skipped there."""
+    return variant.endswith("_long")
 
 
 def load_frozen(cfg, seed, adv, device, smoke):
@@ -69,7 +75,7 @@ def build_systems(cfg, device, smoke):
         print("!! adversarially trained checkpoint missing - Defense A rows skipped (run the training cell first)")
     elif dc["adv_seed"] in base:
         systems.append(dict(defense="adv_training", seed=dc["adv_seed"], source_seed=dc["adv_seed"],
-                            eval=robust, attack={"whitebox": robust}))
+                            eval=robust, attack={v: robust for v in dc["adaptive"].get("adv_training", ["whitebox"])}))
     for name in ("jpeg", "median"):
         for s, m in base.items():
             systems.append(dict(defense=name, seed=s, source_seed=s,
@@ -137,6 +143,8 @@ def stage_pgd(cfg, base, systems, device, smoke, logger):
         logger.log(exp="defense_pgd", defense=d, seed=s, mode=mode, variant=variant, robust_acc=acc, **common)
         print(f"[pgd] {d:12s} s{s} {mode:11s} {variant:8s}: robust acc {acc:6.2f}%")
         for v, am in sy["attack"].items():
+            if is_long(v):
+                continue
             set_seed(60_000 + s * 100 + VARIANT_ID[(d, v)])
             tic = time.time()
             xa = craft_pgd(am, xs, ys, eps, alpha, steps, device, bs)
@@ -152,7 +160,7 @@ def stage_pgd(cfg, base, systems, device, smoke, logger):
     for sy in systems:
         if sy["seed"] != cfg["defense"]["adv_seed"]:
             continue
-        models = sy["attack"] if sy["attack"] else {"pgd": sy["eval"]}
+        models = {v: m for v, m in sy["attack"].items() if not is_long(v)} or {"pgd": sy["eval"]}
         for v, am in models.items():
             set_seed(70_000 + sy["seed"])
             xa = craft_pgd(am, xs[:n], ys[:n], u["eps"], u["alpha"], usteps, device, bs)
@@ -178,8 +186,9 @@ def stage_patch_train(cfg, systems, device, smoke, logger):
             print(f"[train] adaptive patch: {sy['defense']} / {v}, seed {sy['seed']}")
             set_seed(50_000 + sy["seed"] * 100 + VARIANT_ID[(sy["defense"], v)])
             tic = time.time()
+            iters = pc["iters"] * (cfg["defense"].get("long_iters_factor", 3) if is_long(v) else 1)
             patch, hist = train_patch(am, x_stop_train, side, d["target_class"], eot,
-                                      3 if smoke else pc["iters"], pc["batch_size"], pc["lr"],
+                                      3 if smoke else iters, pc["batch_size"], pc["lr"],
                                       pc["central_frac"], device, pc["log_every"])
             save_patch(cfg, patch, size, sy["seed"], True, smoke,
                        {"size": size, "side": side, "seed": sy["seed"], "eot": True, "defense": sy["defense"],
@@ -222,11 +231,15 @@ def stage_patch_eval(cfg, systems, device, smoke, logger):
 def main() -> None:
     ap = base_argparser("Phase 4: defenses vs non-adaptive and adaptive attacks")
     ap.add_argument("--stage", choices=["all", "clean", "pgd", "patch_train", "patch_eval"], default="all")
+    ap.add_argument("--defense", nargs="+", default=None,
+                    help="only these defenses (e.g. adv_training); results files are append-only, figures keep the latest row")
     args = ap.parse_args()
     cfg = config_from_args(args)
     device, smoke = get_device(), args.smoke
     logger = ResultsLogger(out_path(cfg, "results", ("smoke_" if smoke else "") + "defense.jsonl"), cfg)
     base, systems = build_systems(cfg, device, smoke)
+    if args.defense:
+        systems = [s for s in systems if s["defense"] in args.defense]
     print("systems:", ", ".join(f"{s['defense']}/s{s['seed']}" for s in systems))
     # Patches first: they are the slowest part, and the patch columns are the core of Table 3.
     if args.stage in ("all", "patch_train"):

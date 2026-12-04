@@ -538,7 +538,7 @@ def phase4(cfg: dict, smoke: bool) -> None:
     unb = latest([r for r in rows if r["exp"] == "defense_unbounded"], ("defense", "variant"))
     pev = latest([r for r in rows if r["exp"] == "defense_patch_eval"], ("defense", "seed", "patch", "condition"))
     defenses = [d for d in DEF_ORDER if any(r["defense"] == d for r in clean + pev)]
-    adaptive_variants = {"adv_training": ["whitebox"], **cfg["defense"]["adaptive"]}
+    adaptive_variants = {"adv_training": ["whitebox"], **cfg["defense"]["adaptive"]}   # *_long included if run
 
     def seeds_of(d):
         return sorted({r["seed"] for r in pev + clean if r["defense"] == d})
@@ -729,18 +729,261 @@ def phase4(cfg: dict, smoke: bool) -> None:
     plt.close(fig)
 
 
+# ----------------------------------------------------------------------------
+# Phase 5
+# ----------------------------------------------------------------------------
+def _threshold(sizes, rates, level=50.0):
+    """Smallest patch size at which the mean failure rate reaches `level` (linear interpolation
+    between the measured sizes); None if it never does."""
+    for i, (sz, r) in enumerate(zip(sizes, rates)):
+        if r >= level:
+            if i == 0:
+                return sz
+            s0, r0 = sizes[i - 1], rates[i - 1]
+            return s0 + (sz - s0) * (level - r0) / (r - r0)
+    return None
+
+
+def phase5(cfg: dict, smoke: bool) -> None:
+    prefix = "smoke_" if smoke else ""
+    res = out_path(cfg, "results", "")
+    p = cfg["planner"]
+    rows = latest([r for r in read_jsonl(res / f"{prefix}planner.jsonl") if r["exp"] == "planner"],
+                  ("lighting", "seed", "size", "k"))
+    default = [r for r in rows if r["lighting"] == "default"]
+    harsh = [r for r in rows if r["lighting"] == "harsh"]
+    seeds = sorted({r["seed"] for r in default})
+    sizes = sorted({r["size"] for r in default})
+    ks = sorted({r["k"] for r in default})
+
+    def get(rs, size, k, key):
+        return [r[key] for r in rs if abs(r["size"] - size) < 1e-9 and r["k"] == k]
+
+    def pooled(rs, size, k, key):
+        """per-run values pooled over seeds (NaN = not applicable, e.g. stop position of a run that crossed)"""
+        return [x for r in rs if abs(r["size"] - size) < 1e-9 and r["k"] == k
+                for x in r["per_run"][key] if x is not None]
+
+    # Phase 2 single-image numbers for the same patches: misclassification vs behaviour
+    p2 = []
+    if (res / f"{prefix}patch.jsonl").exists():
+        p2 = latest([r for r in read_jsonl(res / f"{prefix}patch.jsonl") if r["exp"] == "patch_eval"
+                     and r["patch_type"] == "adv_eot" and r["condition"] == "eot"], ("size", "seed"))
+
+    def p2_tsr(size):
+        return [r["tsr"] for r in p2 if abs(r["size"] - size) < 1e-9 and r["seed"] in seeds]
+
+    # ---------------- checks ----------------
+    checks = []
+    expect = 4 if smoke else len(p["seeds"]) * len(p["patch_sizes"]) * len(p["k"])   # smoke grid: see src/planner.py
+    checks.append(("every (seed, size, k) configuration was run", len(default) == expect,
+                   f"{len(default)} of {expect}"))
+    tout = sum(r["timeouts"] for r in rows)
+    checks.append(("no run hit the time limit", tout == 0, f"{tout} timeouts"))
+    for s in seeds:
+        rs = [r for r in rows if r["seed"] == s]
+        same = all(r["img_idx"] == rs[0]["img_idx"] and r["d0"] == rs[0]["d0"] for r in rs)
+        checks.append((f"seed {s}: every configuration uses the same signs and start distances (paired)", same,
+                       f"{len(rs)} configurations"))
+    if 0.0 in sizes:
+        for k in ks:
+            f = get(default, 0.0, k, "stop_failure_rate")
+            m = float(np.mean(f))
+            checks.append((f"clean sign, k={k}: the car stops in >= 98% of runs", m <= 2.0, f"failure {m:.1f}%"))
+            pos = pooled(default, 0.0, k, "stop_position_m")
+            if pos:
+                mp = float(np.mean(pos))
+                checks.append((f"clean sign, k={k}: stops ~{p['controller']['stop_margin']} m before the line "
+                               f"(mean within 0.25-1.0 m)", 0.25 <= mp <= 1.0, f"{mp:.2f} m"))
+            s80 = float(np.mean(get(default, 0.0, k, "frac_frames_s80")))
+            checks.append((f"clean sign, k={k}: almost no frames read as Speed 80 (<= 1%)", s80 <= 1.0,
+                           f"{s80:.2f}%"))
+        big = max(sizes)
+        for k in ks:
+            a, b = float(np.mean(get(default, big, k, "stop_failure_rate"))), \
+                float(np.mean(get(default, 0.0, k, "stop_failure_rate")))
+            checks.append((f"k={k}: the largest patch ({big:.0%}) causes more failures than no patch", a > b,
+                           f"{a:.1f}% vs {b:.1f}%"))
+    n_fail = sum(not ok for _, ok, _ in checks)
+    print(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass")
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  ({detail})")
+
+    # ---------------- Table 4 ----------------
+    n_runs = p["runs"] * len(seeds)
+    L = [f"# RQ5: from misclassification to driving behaviour ({prefix or 'final'}; ResNet-18 seeds "
+         f"{', '.join(map(str, seeds))}, each attacked with its own Phase 2 EOT patch; {p['runs']} approaches per "
+         f"seed and configuration = {n_runs} runs; the SAME signs, start distances and per-frame noise in every "
+         f"configuration (paired); mean ± std over seeds)\n"]
+
+    def row(rs, size, k):
+        f = get(rs, size, k, "stop_failure_rate")
+        if not f:
+            return None
+        crossed = sum(sum(r["crossed"]) for r in rs if abs(r["size"] - size) < 1e-9 and r["k"] == k)
+        tot = sum(len(r["crossed"]) for r in rs if abs(r["size"] - size) < 1e-9 and r["k"] == k)
+        return (f"| {'none' if size == 0 else f'{size:.0%}'} | {k} | {_fmt(f)} ({crossed}/{tot}) | "
+                f"{_fmt(get(rs, size, k, 'v_line_kmh_mean'))} | {_fmt(get(rs, size, k, 'overrun_m_mean'))} | "
+                f"{_fmt(get(rs, size, k, 'frac_frames_stop'))} | {_fmt(get(rs, size, k, 'frac_frames_s80'))} | "
+                f"{_fmt(p2_tsr(size)) if size > 0 else '—'} |")
+
+    head = ["| Patch | k | Stop failure, % (runs) | Speed at line, km/h | Overrun, m | Frames read as Stop, % | "
+            "Frames read as Speed 80, % | Single-image TSR, Phase 2 (%) |", "|---|---|---|---|---|---|---|---|"]
+    L += ["## Table 4\n", *head]
+    for size, k in [(0.0, min(ks)), (0.10, min(ks)), (0.10, max(ks)), (0.15, max(ks))]:
+        if (r := row(default, size, k)) is not None:
+            L.append(r)
+    L += ["",
+          "*Stop failure* = the car crossed the stop line. *Speed at line* averages over all runs (0 for runs that "
+          "stopped). *Overrun* = v_line² / (2 · 8 m/s²): how far into the junction the car would get even with full "
+          f"emergency braking from the line. *k* = majority vote over the last k frames. The car starts "
+          f"{p['vehicle']['d0']} ± {p['vehicle']['d0_jitter']} m from the line at {p['vehicle']['v0_kmh']} km/h; the "
+          f"sign is classified from {p['camera']['d_ref'] / p['camera']['min_scale']:.0f} m (10 frames/s).",
+          "\n## Table 4b: every configuration\n", *head]
+    for size in sizes:
+        for k in ks:
+            if (r := row(default, size, k)) is not None:
+                L.append(r)
+
+    # threshold + paired effect of smoothing
+    L.append("\n## Patch size at which the car fails to stop in half the runs (linear interpolation)\n")
+    curves = {}
+    for k in ks:
+        rates = [float(np.mean(get(default, sz, k, "stop_failure_rate"))) for sz in sizes]
+        curves[k] = rates
+        th = _threshold(sizes, rates)
+        L.append(f"- k={k}: " + ("never reached" if th is None else f"**{th:.1%}** of the sign") +
+                 "  (failure by size: " + ", ".join(f"{sz:.0%} → {r:.1f}%" for sz, r in zip(sizes, rates)) + ")")
+    if len(ks) > 1:
+        k0, k1 = min(ks), max(ks)
+        L.append(f"\n## Does smoothing help? Paired comparison, k={k0} vs k={k1} (same runs)\n")
+        L += ["| Patch | stop at k=" + f"{k0} only | stop at k={k1} only | same outcome |", "|---|---|---|---|"]
+        for size in sizes:
+            a = [x for r in default if abs(r["size"] - size) < 1e-9 and r["k"] == k0 for x in r["crossed"]]
+            b = [x for r in default if abs(r["size"] - size) < 1e-9 and r["k"] == k1 for x in r["crossed"]]
+            if a and len(a) == len(b):
+                only0 = sum((not x) and y for x, y in zip(a, b))
+                only1 = sum(x and (not y) for x, y in zip(a, b))
+                L.append(f"| {'none' if size == 0 else f'{size:.0%}'} | {only0} | {only1} | {len(a) - only0 - only1} |")
+        L.append(f"\n\"Stop at k={k1} only\" = runs that smoothing rescued; \"stop at k={k0} only\" = runs it lost. "
+                 "Rows are paired: same sign, start distance, lighting and per-frame noise.")
+    if harsh:
+        L += ["\n## Sensitivity: harsher lighting "
+              f"(brightness ± {p['sensitivity']['brightness']}, contrast {p['sensitivity']['contrast']}; same runs)\n",
+              *head]
+        for size in sorted({r["size"] for r in harsh}):
+            for k in sorted({r["k"] for r in harsh}):
+                if (r := row(harsh, size, k)) is not None:
+                    L.append(r)
+    L.append(f"\n## Sanity checks: {len(checks) - n_fail}/{len(checks)} pass\n")
+    L += [f"- [{'PASS' if ok else 'FAIL'}] {name} ({detail})" for name, ok, detail in checks]
+    out_path(cfg, "results", "tables", f"{prefix}rq5_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+
+    plt = _style()
+    # ---------------- Fig. 6: stop failure vs patch size ----------------
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 3.3))
+    xs = [100 * sz for sz in sizes]
+    for ax, key, ylabel, title in [
+            (axes[0], "stop_failure_rate", "Runs that cross the stop line (%)", "(a) Stop failure"),
+            (axes[1], "v_line_kmh_mean", "Speed at the stop line (km/h)", "(b) Speed at the line, all runs")]:
+        for j, k in enumerate(ks):
+            ms = [mean_std(get(default, sz, k, key)) for sz in sizes]
+            m, sd = np.array([a for a, _ in ms]), np.array([b for _, b in ms])
+            off = (j - (len(ks) - 1) / 2) * 0.25              # small horizontal dodge so error bars don't overlap
+            ax.errorbar(np.array(xs) + off, m, yerr=sd if len(seeds) > 1 else None, color=SERIES[j % 4],
+                        marker=MARKERS[j % 4], ls=LINESTYLES[j % 4], capsize=2.5, label=f"k = {k}")
+        ax.set_xticks(xs, ["none" if x == 0 else f"{x:.0f}%" for x in xs])
+        ax.set_xlabel("Patch size (% of sign area)")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, loc="left")
+        ax.grid(axis="x", visible=False)
+        if key == "stop_failure_rate":
+            ax.set_ylim(-3, 105)
+            ax.axhline(50, color=TEXT_2, lw=0.8, ls=(0, (2, 2)), zorder=0)
+            # the k lines nearly coincide (that is the finding), so direct labels would collide: legend instead
+            ax.legend(title="majority over k frames", loc="lower right", fontsize=7.5, title_fontsize=7.5)
+        else:
+            ax.set_ylim(0, None)
+    fig.tight_layout()
+    _save(fig, cfg, f"{prefix}fig6_stop_failure")
+    plt.close(fig)
+
+    # ---------------- Fig. 5: what an approach looks like ----------------
+    tpath = res / "examples" / f"{prefix}planner_traces.npz"
+    if not tpath.exists():
+        print(f"!! {tpath.name} missing - Fig. 5 skipped")
+        return
+    tr = np.load(tpath)
+    k0 = min(ks)
+    show = [sz for sz in [0.0, 0.05, 0.10, 0.15] if sz in sizes]
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 3.3))
+    t_end = 0.0
+    for j, sz in enumerate(show):
+        vs, ds, decs = [], [], []
+        for s in seeds:
+            key = f"s{s}_p{round(sz * 100)}_k{k0}"
+            if f"{key}_v" not in tr:
+                continue
+            v, d, dec, t = tr[f"{key}_v"], tr[f"{key}_d"], tr[f"{key}_dec"], tr[f"{key}_t"]
+            r = next(r for r in default if r["seed"] == s and abs(r["size"] - sz) < 1e-9 and r["k"] == k0)
+            d0 = np.asarray(r["d0"], dtype=np.float32)
+            d_pre = np.vstack([d0[None], d[:-1]])            # distance when each frame was taken (before moving)
+            vs.append((t, v)); ds.append(d_pre); decs.append(dec)
+        if not vs:
+            continue
+        T = max(len(t) for t, _ in vs)
+        dt = p["dt"]
+        tt = np.arange(T + 1) * dt
+        # finished runs keep their last speed (stopped: 0; crossed: the speed they left with)
+        V = np.hstack([np.vstack([np.full((1, v.shape[1]), p["vehicle"]["v0_kmh"] / 3.6), v,
+                                  np.repeat(v[-1:], T - len(t), 0)]) for t, v in vs]) * 3.6
+        med, q1, q3 = np.median(V, 1), np.percentile(V, 25, 1), np.percentile(V, 75, 1)
+        lab = "no patch" if sz == 0 else f"{sz:.0%} patch"
+        axes[0].fill_between(tt, q1, q3, color=SERIES[j], alpha=0.18, lw=0)
+        axes[0].plot(tt, med, color=SERIES[j], ls=LINESTYLES[j], label=lab)
+        t_end = max(t_end, tt[-1])
+        # share of classified frames read as Stop, by distance to the line
+        D, DEC = np.concatenate([x.ravel() for x in ds]), np.concatenate([x.ravel() for x in decs])   # seeds differ in length
+        bins = np.arange(0, 56, 5.0)
+        centers, share = [], []
+        for lo, hi in zip(bins[:-1], bins[1:]):
+            m = (D >= lo) & (D < hi) & (DEC >= 0)
+            if m.sum() >= 10:
+                centers.append((lo + hi) / 2); share.append(100 * (DEC[m] == cfg["data"]["stop_class"]).mean())
+        axes[1].plot(centers, share, color=SERIES[j], marker=MARKERS[j], ls=LINESTYLES[j], label=lab)
+    axes[0].set_xlim(0, min(t_end, 14))
+    axes[0].set_ylim(0, None)
+    axes[0].set_xlabel("Time since start of approach (s)")
+    axes[0].set_ylabel("Speed (km/h)")
+    axes[0].set_title(f"(a) Speed, median and IQR over {n_runs} runs (k = {k0})", loc="left")
+    axes[1].set_xlim(56, 0)
+    axes[1].set_ylim(-3, 103)
+    axes[1].set_xlabel("Distance to the stop line when the frame is taken (m)")
+    axes[1].set_ylabel("Frames read as Stop (%)")
+    axes[1].set_title("(b) What the classifier sees on the way in", loc="left")
+    for ax in axes:
+        ax.grid(axis="x", visible=False)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=7.5, bbox_to_anchor=(0.5, -0.06))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    _save(fig, cfg, f"{prefix}fig5_approach")
+    plt.close(fig)
+
+
 def main() -> None:
     ap = base_argparser("Regenerate figures and tables from results/*.jsonl")
     ap.add_argument("--phase", type=int, required=True)
     args = ap.parse_args()
     extra = {1: ["configs/eps_sweep.yaml"], 2: ["configs/patch.yaml"],
              3: ["configs/patch.yaml", "configs/transfer.yaml", "configs/convergence.yaml"],
-             4: ["configs/patch.yaml", "configs/defense.yaml"]}
+             4: ["configs/patch.yaml", "configs/defense.yaml"],
+             5: ["configs/patch.yaml", "configs/planner.yaml"]}
     if args.phase not in extra:
         raise SystemExit(f"phase {args.phase} figures not implemented yet")
     args.config = [*args.config, *extra[args.phase]]
     cfg = config_from_args(args)
-    {1: phase1, 2: phase2, 3: phase3, 4: phase4}[args.phase](cfg, args.smoke)
+    {1: phase1, 2: phase2, 3: phase3, 4: phase4, 5: phase5}[args.phase](cfg, args.smoke)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,10 @@ defense:
   # Adaptive attacks per preprocessing defense. Table 3 reports the STRONGEST one (worst case for the defender).
   #   bpda  - real defense in the forward pass, identity in the backward pass
   #   exact - the defense's own gradient (only possible for the median filter; JPEG has none)
-  adaptive: {jpeg: [bpda], median: [bpda, exact]}
+  #   whitebox / whitebox_long - adversarial training: plain white-box attack; *_long = 3x the patch iterations
+  #   (added 4 Dec: the 2,000-iteration patch against the robust model ended at a much higher loss than the others)
+  adaptive: {adv_training: [whitebox, whitebox_long], jpeg: [bpda], median: [bpda, exact]}
+  long_iters_factor: 3
   pgd:                       # L-inf column of Table 3 (same subset and settings as Phase 1)
     eps_255: 8
     steps: 50
