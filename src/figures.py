@@ -867,6 +867,45 @@ def phase5(cfg: dict, smoke: bool) -> None:
                 L.append(f"| {'none' if size == 0 else f'{size:.0%}'} | {only0} | {only1} | {len(a) - only0 - only1} |")
         L.append(f"\n\"Stop at k={k1} only\" = runs that smoothing rescued; \"stop at k={k0} only\" = runs it lost. "
                  "Rows are paired: same sign, start distance, lighting and per-frame noise.")
+    # ---------------- counterfactual: a controller that REMEMBERS Stop ----------------
+    # Up to the first "Stop" decision a latching controller ("once Stop, keep braking to the line") behaves
+    # exactly like ours, so from the saved k=1 traces we know its state at that moment: it stops in time iff
+    # the braking it needs then, v^2 / (2 (d - margin)), is within a_max (constant along the brake-to-line
+    # trajectory). Exact under the simulator's kinematics; what it CANNOT show is the latch's cost (a single
+    # false "Stop" frame on a non-Stop sign would then stop the car - every sign here is a Stop sign).
+    tpath = res / "examples" / f"{prefix}planner_traces.npz"
+    tr = np.load(tpath) if tpath.exists() else None
+    if tr is not None:
+        ctl, k0 = p["controller"], min(ks)
+        L += [f"\n## Counterfactual: a controller that remembers Stop (latch), k={k0}, computed from the saved traces\n",
+              "| Patch | Stop failure, no memory (measured) | failed runs that had read Stop at least once | "
+              "Stop failure with a latch (counterfactual) |", "|---|---|---|---|"]
+        for size in sizes:
+            fail = saw = rescued = tot = 0
+            for s in seeds:
+                key = f"s{s}_p{round(size * 100)}_k{k0}"
+                r = next((r for r in default if r["seed"] == s and abs(r["size"] - size) < 1e-9 and r["k"] == k0), None)
+                if r is None or f"{key}_v" not in tr:
+                    continue
+                v, d, dec = tr[f"{key}_v"], tr[f"{key}_d"], tr[f"{key}_dec"]
+                v_pre = np.vstack([np.full((1, v.shape[1]), p["vehicle"]["v0_kmh"] / 3.6), v[:-1]])
+                d_pre = np.vstack([np.asarray(r["d0"], dtype=np.float32)[None], d[:-1]])
+                for i, crossed in enumerate(r["crossed"]):
+                    tot += 1
+                    if not crossed:
+                        continue
+                    fail += 1
+                    first = np.nonzero(dec[:, i] == cfg["data"]["stop_class"])[0]
+                    if len(first):
+                        saw += 1
+                        j = first[0]
+                        need = v_pre[j, i] ** 2 / (2 * max(d_pre[j, i] - ctl["stop_margin"], 1e-3))
+                        rescued += bool(need <= ctl["a_max"])
+            if tot:
+                L.append(f"| {'none' if size == 0 else f'{size:.0%}'} | {100 * fail / tot:.1f}% ({fail}/{tot}) | {saw} | "
+                         f"**{100 * (fail - rescued) / tot:.1f}%** ({fail - rescued}/{tot}) |")
+        L.append("\nExact under the simulator's kinematics (the two controllers are identical until the first Stop "
+                 "decision). Not measured: the latch's false-stop cost on signs that are not Stop signs.")
     if harsh:
         L += ["\n## Sensitivity: harsher lighting "
               f"(brightness ± {p['sensitivity']['brightness']}, contrast {p['sensitivity']['contrast']}; same runs)\n",
@@ -910,11 +949,9 @@ def phase5(cfg: dict, smoke: bool) -> None:
     plt.close(fig)
 
     # ---------------- Fig. 5: what an approach looks like ----------------
-    tpath = res / "examples" / f"{prefix}planner_traces.npz"
-    if not tpath.exists():
+    if tr is None:
         print(f"!! {tpath.name} missing - Fig. 5 skipped")
         return
-    tr = np.load(tpath)
     k0 = min(ks)
     show = [sz for sz in [0.0, 0.05, 0.10, 0.15] if sz in sizes]
     fig, axes = plt.subplots(1, 2, figsize=(9.2, 3.3))

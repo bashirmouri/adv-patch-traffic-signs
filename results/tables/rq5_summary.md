@@ -49,6 +49,18 @@
 
 "Stop at k=5 only" = runs that smoothing rescued; "stop at k=1 only" = runs it lost. Rows are paired: same sign, start distance, lighting and per-frame noise.
 
+## Counterfactual: a controller that remembers Stop (latch), k=1, computed from the saved traces
+
+| Patch | Stop failure, no memory (measured) | failed runs that had read Stop at least once | Stop failure with a latch (counterfactual) |
+|---|---|---|---|
+| none | 0.7% (1/150) | 1 | **0.0%** (0/150) |
+| 2% | 2.7% (4/150) | 2 | **1.3%** (2/150) |
+| 5% | 24.0% (36/150) | 21 | **10.7%** (16/150) |
+| 10% | 93.3% (140/150) | 68 | **50.7%** (76/150) |
+| 15% | 100.0% (150/150) | 15 | **90.0%** (135/150) |
+
+Exact under the simulator's kinematics (the two controllers are identical until the first Stop decision). Not measured: the latch's false-stop cost on signs that are not Stop signs.
+
 ## Sensitivity: harsher lighting (brightness ± 0.15, contrast [0.85, 1.15]; same runs)
 
 | Patch | k | Stop failure, % (runs) | Speed at line, km/h | Overrun, m | Frames read as Stop, % | Frames read as Speed 80, % | Single-image TSR, Phase 2 (%) |
