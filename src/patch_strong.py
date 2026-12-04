@@ -35,10 +35,76 @@ def split_train_val(x, frac, seed):
     return x[perm[n_val:]], x[perm[:n_val]]
 
 
+BREAKDOWN_BINS = {
+    "distance_from_centre_px": [0, 3.5, 6.5, 9.5],
+    "scale": [0.7, 0.8, 0.9, 1.0, 1.1, 1.2001],
+    "abs_rotation_deg": [0, 5, 10, 15, 20.001],
+    "brightness": [-0.3001, -0.15, -0.05, 0.05, 0.15, 0.3001],
+    "contrast": [0.7, 0.85, 1.0, 1.15, 1.3001],
+    "blur_sigma": [0, 0.5, 1.0, 1.5001],
+    "noise_std": [0, 0.01, 0.02, 0.0301],
+}
+
+
+def stage_breakdown(cfg, device, smoke, logger):
+    """Why does the Phase 2 10% patch stop at ~68%? Re-evaluate it on the SAME fixed draws (placement and
+    viewing conditions are known per view) and report the success rate by placement and by each viewing
+    factor, pooled over seeds. Each row records the device; the overall TSR is checked against Phase 2."""
+    from src.patch import eval_draws, predict_patched
+    pc, d = cfg["patch"], cfg["data"]
+    H, size = d["image_size"], cfg["strong"]["size"]
+    side = patch_side(size, H)
+    eot = EOT.from_cfg(cfg["eot"], H)
+    xs = stop_test_set(cfg, smoke)
+    n, draws = len(xs), (1 if smoke else cfg["patch_eval"]["draws"])
+    centre = (H - side) // 2
+    pooled = {k: [] for k in ["ok", "ok_none", "dist_none", *BREAKDOWN_BINS]}
+    for seed in ([0] if smoke else cfg["strong"]["seeds"]):
+        model = load_model(pc["model"], cfg, out_path(cfg, "checkpoints", checkpoint_name(pc["model"], seed, False, smoke)),
+                           device)
+        patch = torch.load(patch_file(cfg, size, seed, True, smoke))["patch"].to(device)
+        _, loc1, loc_rep, prm = eval_draws(cfg, eot, n, side, draws, device)
+        ok = (predict_patched(model, xs.repeat(draws, 1, 1, 1), patch, loc_rep, prm, eot, device,
+                              cfg["patch_eval"]["batch_size"]) == d["target_class"]).float().cpu()
+        ok_none = (predict_patched(model, xs, patch, loc1, None, eot, device,
+                                   cfg["patch_eval"]["batch_size"]) == d["target_class"]).float().cpu()
+        logger.log(exp="strong_breakdown_overall", patch="phase2", seed=seed, device=str(device),
+                   tsr_eot=ok.mean().item() * 100, tsr_none=ok_none.mean().item() * 100)
+        print(f"[breakdown] seed {seed}: TSR EOT {ok.mean() * 100:.2f}%  none {ok_none.mean() * 100:.2f}%")
+        pooled["ok"].append(ok)
+        pooled["ok_none"].append(ok_none)
+        pooled["dist_none"].append((loc1.float() - centre).abs().max(1).values)
+        pooled["distance_from_centre_px"].append((loc_rep.float() - centre).abs().max(1).values)
+        for key, src in (("scale", "scale"), ("brightness", "brightness"), ("contrast", "contrast"),
+                         ("blur_sigma", "sigma"), ("noise_std", "noise")):
+            pooled[key].append(prm[src].float().cpu())
+        pooled["abs_rotation_deg"].append(prm["angle"].abs().float().cpu())
+    P = {k: torch.cat(v) for k, v in pooled.items()}
+    for factor, bins in BREAKDOWN_BINS.items():
+        for lo, hi in zip(bins[:-1], bins[1:]):
+            m = (P[factor] >= lo) & (P[factor] < hi)
+            if m.any():
+                logger.log(exp="strong_breakdown", patch="phase2", condition="eot", factor=factor, lo=lo, hi=hi,
+                           n=int(m.sum()), tsr=P["ok"][m].mean().item() * 100, device=str(device))
+    bins = BREAKDOWN_BINS["distance_from_centre_px"]
+    for lo, hi in zip(bins[:-1], bins[1:]):
+        m = (P["dist_none"] >= lo) & (P["dist_none"] < hi)
+        if m.any():
+            logger.log(exp="strong_breakdown", patch="phase2", condition="none", factor="distance_from_centre_px",
+                       lo=lo, hi=hi, n=int(m.sum()), tsr=P["ok_none"][m].mean().item() * 100, device=str(device))
+    print("[breakdown] done")
+
+
 def main() -> None:
     ap = base_argparser("Phase 2b: stronger 10% patch (loss x placement)")
+    ap.add_argument("--stage", choices=["all", "breakdown"], default="all",
+                    help="breakdown: success rate of the Phase 2 patch by placement and viewing factor")
     args = ap.parse_args()
     cfg = config_from_args(args)
+    if args.stage == "breakdown":
+        logger = ResultsLogger(out_path(cfg, "results", ("smoke_" if args.smoke else "") + "patch_strong.jsonl"), cfg)
+        stage_breakdown(cfg, get_device(), args.smoke, logger)
+        return
     smoke, device = args.smoke, get_device()
     sc, pc, d = cfg["strong"], cfg["patch"], cfg["data"]
     seeds = [0] if smoke else sc["seeds"]

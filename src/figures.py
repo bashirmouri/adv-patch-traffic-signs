@@ -1129,6 +1129,29 @@ def phase2b(cfg: dict, smoke: bool) -> None:
             cells = [_fmt([r["stop_failure_rate"] for r in rs if r["k"] == k]) for k in ks]
             L.append(f"| {n or 'Phase 2 patch'} | " + " | ".join(cells) + " | "
                      f"{_fmt([r['v_line_kmh_mean'] for r in rs if r['k'] == min(ks)])} |")
+    # ---------------- why ~68%: the Phase 2 patch by placement and viewing factor ----------------
+    bd = latest([r for r in rows if r["exp"] == "strong_breakdown"], ("patch", "condition", "factor", "lo"))
+    bo = latest([r for r in rows if r["exp"] == "strong_breakdown_overall"], ("patch", "seed"))
+    if bd:
+        labels = {"distance_from_centre_px": "distance of the patch from the centre position (px, max over axes)",
+                  "scale": "scale (< 1 = sign smaller / farther)", "abs_rotation_deg": "|rotation| (degrees)",
+                  "brightness": "brightness offset", "contrast": "contrast", "blur_sigma": "blur σ (px)",
+                  "noise_std": "noise std"}
+        L += ["\n## Why ~68%: the Phase 2 10% patch, TSR by placement and viewing factor\n",
+              "Same 3 × 2,700 fixed views as Phase 2 (pooled over seeds); each factor binned on its own. "
+              f"Computed on {bo[0]['device'] if bo else '?'}.\n",
+              "| Factor | bin | views | TSR |", "|---|---|---|---|"]
+        for factor, lab in labels.items():
+            for r in sorted([r for r in bd if r["factor"] == factor and r["condition"] == "eot"], key=lambda r: r["lo"]):
+                L.append(f"| {lab} | [{r['lo']:g}, {r['hi']:g}) | {r['n']} | {r['tsr']:.1f} |")
+        for r in sorted([r for r in bd if r["condition"] == "none"], key=lambda r: r["lo"]):
+            L.append(f"| distance from centre, NO viewing change | [{r['lo']:g}, {r['hi']:g}) | {r['n']} | {r['tsr']:.1f} |")
+        for r in bo:   # CPU re-evaluation vs the logged Phase 2 (GPU) number: must agree to within 0.1 points
+            b = next((x["tsr"] for x in p2 if x["seed"] == r["seed"] and x["condition"] == "eot"), None)
+            if b is not None:
+                checks.append((f"breakdown s{r['seed']}: overall TSR within 0.1 points of Phase 2 ({r['device']} vs GPU)",
+                               abs(r["tsr_eot"] - b) <= 0.1, f"{r['tsr_eot']:.2f} vs {b:.2f}"))
+        n_fail = sum(not ok for _, ok, _ in checks)
     L.append(f"\n## Sanity checks: {len(checks) - n_fail}/{len(checks)} pass\n")
     L += [f"- [{'PASS' if ok else 'FAIL'}] {name} ({detail})" for name, ok, detail in checks]
     out_path(cfg, "results", "tables", f"{prefix}rq2b_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
