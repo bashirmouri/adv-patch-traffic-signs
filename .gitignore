@@ -22,3 +22,13 @@ defense/
 plan.md
 Adversarial_Patch_Project_Plan.pdf
 .claude/
+
+# LaTeX build artefacts (report/report.pdf is the committed copy)
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.fdb_latexmk
+report/*.fls
+report/*.log
+report/*.out
+report/main.pdf

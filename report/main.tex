@@ -1,0 +1,212 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\graphicspath{{../figures/}}
+\setlength{\tabcolsep}{4pt}
+\newcommand{\repro}[1]{\par\smallskip\noindent{\footnotesize\textit{Reproduce:} #1}}
+\newcommand{\pct}{\%}
+% Phase 2b breakdown of the Phase 2 patch (results/tables/rq2b_summary.md)
+\newcommand{\BDscaleLow}{31.1}
+\newcommand{\BDscaleHigh}{84}
+\newcommand{\BDcentre}{84.5}
+\newcommand{\BDedge}{59.3}
+\newcommand{\BDedgeNone}{77.4}
+
+\title{\Large Adversarial Patch Attacks on Traffic-Sign Perception:\\ From Pixels to Driving Behaviour}
+\author{Bashir Mouri\\ \small Al Akhawayn University \quad
+  \small\url{https://github.com/bashirmouri/adv-patch-traffic-signs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Adversarial patches are a practical threat to camera-based perception, yet they are usually judged by classifier accuracy alone. We study universal targeted patches that make a Stop sign read as \emph{Speed limit 80} for a GTSRB ResNet-18 (98.9\% clean accuracy), and follow the attack through to driving behaviour. A patch covering 10\% of the image, optimised with Expectation over Transformation, succeeds on 68\% of held-out views under random viewing conditions. A pre-registered follow-up shows that this ceiling is set by apparent size and placement, not by the optimiser: with attacker-chosen placement the same patch size reaches 84\%. The patch transfers to unseen architectures (22\%). JPEG and median filtering offer no real protection even against a non-adaptive attacker; adversarial training halves an adaptive attacker's success but misses 11\% of clean Stop signs. In a closed-loop approach simulator, the 10\% patch makes 93\% of cars run the stop line. Majority voting over frames does not help; remembering an early Stop reading would.
+\end{abstract}
+
+\section{Introduction}
+A sticker on a road sign is the canonical physical attack on autonomous driving~\cite{eykholt2018robust}. Its threat is usually reported as a misclassification rate on single images. A vehicle, however, sees the sign in many frames while it approaches, and what matters is whether it \emph{stops}. This report measures the attack end to end, from pixels to the car's speed at the stop line, on a deliberately simple, fully reproducible pipeline.
+
+We ask five questions. \textbf{RQ1:} how quickly does a strong classifier fail under $L_\infty$ attacks? \textbf{RQ2:} can one universal patch force the targeted error Stop$\to$Speed~80 under realistic viewing changes? \textbf{RQ3:} does it transfer to models it never saw? \textbf{RQ4:} do common defenses help once the attacker adapts? \textbf{RQ5:} how does patch size translate into driving outcomes, and does temporal smoothing reduce the harm? Hypotheses H1--H5 were written down before any experiment (repository \texttt{NOTES.md}); we report each verdict, including the refuted ones.
+
+\textbf{Contributions.} (i) An end-to-end measurement showing that behaviour-level harm \emph{exceeds} single-image success (68\% per view $\to$ 93\% of approaches), and that majority smoothing does not move the failure threshold while a Stop memory would. (ii) An adaptive evaluation of three defenses in which the misleading number is adversarial training's \emph{non-adaptive} result. (iii) A pre-registered analysis of what limits a 10\% patch (Sec.~\ref{sec:rq2}). Every number is regenerated from committed raw results by one command.
+
+\section{Background and related work}
+Adversarial examples are small input perturbations that change a model's output; FGSM~\cite{goodfellow2015explaining} takes one signed-gradient step, PGD~\cite{madry2018towards} iterates with projection and is the standard first-order attack and the basis of adversarial training. Patch attacks drop the imperceptibility constraint in exchange for locality~\cite{brown2017adversarial}; Expectation over Transformation (EOT)~\cite{athalye2018synthesizing} makes them robust to viewing changes, and physical stickers on Stop signs were demonstrated by Eykholt et al.~\cite{eykholt2018robust}. Adversarial examples transfer between models~\cite{papernot2016transferability}, enabling black-box attacks. Input-transformation defenses such as JPEG compression~\cite{guo2018countering} and median filtering~\cite{xu2018feature} can create a false sense of security by obfuscating gradients; BPDA and adaptive attacks are the accepted way to evaluate them~\cite{athalye2018obfuscated,carlini2019evaluating,tramer2020adaptive}. We use GTSRB~\cite{stallkamp2012man} and ResNet-18~\cite{he2016deep}.
+
+\section{Threat model}
+\textbf{Goal:} targeted, a Stop sign read as Speed~limit~80 (secondary: any error). \textbf{Capability:} one square sticker covering 2, 5, 10 or 15\% of the $64{\times}64$ image, placed anywhere in the central 60\% (Sec.~\ref{sec:rq2} also studies an attacker-chosen spot $\pm3$\,px); the attacker cannot alter the camera, model or software. \textbf{Knowledge:} white-box (RQ1, RQ2, RQ5), black-box transfer from a surrogate (RQ3), adaptive, knowing the defense (RQ4). \textbf{Environment:} random rotation, scale (distance), perspective, brightness, contrast, blur and sensor noise. \textbf{Out of scope:} printing, detectors, sensor fusion, a full driving stack.
+
+\section{Method}
+\textbf{Data and models.} GTSRB with the official split (26.6k train, 12.6k test), resized to $64{\times}64$; images stay in $[0,1]$ and normalisation is the model's first layer, so every attack works in pixel space. ResNet-18 with a $3{\times}3$ stem, trained for 20 epochs with SGD and augmentation (no flips), three seeds; MobileNetV2 and VGG-11 (one seed) for transfer. Stop-only subsets: \texttt{stop\_train} (540 images, patch optimisation only) and \texttt{stop\_test} (270 held-out images, every reported patch number).
+
+\textbf{Attacks.} FGSM and PGD ($\alpha=\varepsilon/4$, random start, 10 and 50 steps) are our own implementation, cross-checked against \texttt{torchattacks}. A universal patch $\delta$ is optimised with Adam (lr 0.01, batch 64, 2{,}000 iterations) to maximise $\mathbb{E}_{x,\ell,t}\log p(\text{Speed80}\mid t(\mathrm{apply}(x,\delta,\ell)))$ over images $x$, random locations $\ell$ and EOT transforms $t$ (rotation $\pm20^\circ$, scale 0.7--1.2, perspective 0.2, brightness $\pm0.3$, contrast 0.7--1.3, blur $\sigma\le1.5$, noise $\le0.03$), clamping to $[0,1]$ after each step. Metrics: targeted success rate (TSR, \% read as Speed~80) and untargeted misclassification rate (UMR, \% not read as Stop), with no transform and under 10 fixed EOT draws per image (2{,}700 views); the same draws are reused for every patch, so comparisons are paired. Controls: random-noise and grey patches of the same size.
+
+\textbf{Defenses.} (A) PGD adversarial training~\cite{madry2018towards} ($\varepsilon=8/255$, 7 steps, 15 epochs, one seed); (B1) JPEG at quality 50; (B2) a $3{\times}3$ median filter. The non-adaptive attacker optimises on the undefended model; the adaptive attacker optimises through the defense: white-box for A, BPDA (real defense forward, identity backward) for B1/B2, and the exact gradient for B2. Every adaptive attack must reach ${\sim}0\%$ accuracy with an unbounded budget.
+
+\textbf{Approach simulator.} A car starts $60\pm3$\,m before a stop line at 50\,km/h; every 0.1\,s the camera sees a held-out Stop sign (with the patch at a fixed spot) at apparent scale $\min(1, 27/d)$, with mild per-run lighting and per-frame jitter, blur and noise; frames are classified once the sign fills half the image ($d\le54$\,m). A rule-based controller acts on the majority label of the last $k\in\{1,3,5\}$ frames: Stop$\to$brake to rest 0.5\,m before the line ($a=v^2/2(d-0.5)$, $\le6$\,m/s$^2$); a speed limit$\to$track it; anything else$\to$keep speed. It has no memory beyond $k$ frames, as specified in advance. Metrics: stop failure (crossing the line), speed at the line, and overrun $v^2/(2\cdot8\,\text{m/s}^2)$. Three seeds $\times$ 50 runs = 150 approaches per configuration, with identical signs, start distances, lighting and per-frame noise in every configuration (paired).
+
+\textbf{Rigor.} Hypotheses were fixed before the experiments; all numbers are on held-out data; mean $\pm$ std over 3 seeds unless marked single seed; every run logs its git commit and config, and each phase ends with automated sanity checks (all pass except one reported in Sec.~\ref{sec:rq4}).
+
+\section{Results}
+\subsection{RQ1: digital vulnerability}
+Clean test accuracy is $98.94\pm0.55\%$ (Stop: 100\%). At $\varepsilon=8/255$, PGD-50 reduces accuracy to $6.1\pm0.7\%$ and FGSM to $36.0\pm6.4\%$ (Fig.~\ref{fig:eps}); even one intensity level ($\varepsilon=1/255$) costs 15 points under PGD-50. Our PGD matches \texttt{torchattacks} within 0.1 points, more steps or a larger $\varepsilon$ never increase accuracy, and an unbounded attack reaches 0\% (33/33 checks). \textbf{H1 holds.}
+\repro{\texttt{python -m src.figures --phase 1}; experiment \texttt{scripts/run\_baseline.sh} (\texttt{configs/train.yaml}, \texttt{eps\_sweep.yaml}).}
+
+\begin{figure}[t]
+\centering\includegraphics[width=0.92\columnwidth]{fig1_eps.pdf}
+\caption{Robust accuracy vs $L_\infty$ budget (2{,}000 test images, mean $\pm$ std over 3 seeds).}
+\label{fig:eps}
+\end{figure}
+
+\subsection{RQ2: a universal targeted patch}\label{sec:rq2}
+Success rises sharply between 5\% and 10\% of the image (Table~\ref{tab:patch}, Fig.~\ref{fig:patches}): the 10\% patch reaches $87.0\%$ TSR without transforms and $68.1\pm4.4\%$ under random viewing conditions; at 15\%, $95.7\%$. Controls never produce Speed~80 (TSR $\le0.5\%$), although a grey square of 10\% causes 58\% untargeted errors by occlusion, which is why TSR is the clean adversarial metric. The EOT ablation shows the trade-off EOT buys: a patch optimised without EOT is better with no transform (97.2\% vs 87.0\%) but much worse under viewing changes (48.8\% vs 68.1\%) and collapses when zoomed out (Fig.~\ref{fig:robust}). \textbf{H2 is partly refuted:} ${\ge}80\%$ holds only without transforms.
+
+\begin{table}[t]
+\centering\small
+\caption{Patch TSR (\%) on \texttt{stop\_test} by patch size (mean $\pm$ std, 3 seeds).}
+\label{tab:patch}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+ & 2\% & 5\% & 10\% & 15\% \\
+\midrule
+Adv., no transform & $0.2{\pm}0.2$ & $6.4{\pm}9.8$ & $87.0{\pm}2.4$ & $99.8{\pm}0.2$ \\
+Adv., EOT & $1.1{\pm}1.0$ & $6.1{\pm}8.5$ & $\mathbf{68.1{\pm}4.4}$ & $95.7{\pm}3.1$ \\
+Adv., EOT (UMR) & $20.0$ & $43.3$ & $85.2$ & $99.6$ \\
+Noise patch, EOT & $0.3$ & $0.1$ & $0.3$ & $0.5$ \\
+Grey patch, EOT & $0.4$ & $0.1$ & $0.0$ & $0.2$ \\
+\bottomrule
+\end{tabular}
+\repro{\texttt{python -m src.figures --phase 2}; experiment \texttt{scripts/run\_patch.sh} (\texttt{configs/patch.yaml}).}
+\end{table}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.78\textwidth]{fig2_patches.pdf}
+\caption{Universal patches (seed 0) on held-out Stop signs under one random viewing condition; titles are the model's predictions.}
+\label{fig:patches}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.85\textwidth]{fig3_robustness.pdf}
+\caption{TSR of the 10\% patch vs rotation and scale (one transform at a time; shaded: EOT training range).}
+\label{fig:robust}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.78\textwidth]{fig4_defenses.pdf}
+\caption{Non-adaptive vs adaptive attacker per defense; diamonds: clean accuracy.}
+\label{fig:def}
+\end{figure*}
+
+\textbf{What limits the 10\% patch? (pre-registered follow-up).} Before running, we fixed a $2{\times}2$ design (log-probability vs Carlini--Wagner margin loss~\cite{carlini2017towards} $\times$ random vs attacker-chosen placement, all with cosine learning-rate decay and 3{,}000 iterations), optimised on 80\% of \texttt{stop\_train} and selected on the remaining 20\%. Under random placement nothing helps: $68.8\pm5.1\%$ (margin loss $-0.6$, schedule and iterations $+0.7$ points, both within noise), so 68\% is a capacity limit, not an optimisation failure; this matches an earlier check at 5\%, where $3\times$ iterations and a sigmoid parameterisation converged to the same solution. Re-evaluating the Phase 2 patch view by view identifies two causes. \emph{Apparent size:} at scale 0.7--0.8 the 20\,px patch shrinks towards the size at which patches fail, and TSR falls to \BDscaleLow\% (vs \BDscaleHigh\% at scale $\ge1$). \emph{Placement:} TSR is \BDcentre\% within 3\,px of the centre but \BDedge\% at 7--9\,px (\BDedgeNone\% even without any viewing change). Other factors (rotation, contrast, blur, noise) barely matter. Letting the attacker choose the spot (centre $\pm3$\,px) raises the 10\% patch to $84.1\pm3.1\%$ ($99.6\%$ without transforms); we report this as a different, stated threat model, and H2's verdict is unchanged.
+\repro{\texttt{python -m src.figures --phase 9}; experiment \texttt{scripts/run\_strong.sh} (\texttt{configs/strong.yaml}).}
+
+\subsection{RQ3: transferability}
+Table~\ref{tab:transfer} summarises the $6{\times}5$ transfer matrix. A black-box attacker keeps about a third of the white-box success. Transfer is strongly asymmetric: ResNet-18 seed 0$\to$seed 2 reaches 44.7\% but seed 2$\to$seed 0 only 3.1\%. An ensemble source (ResNet-18 + MobileNetV2) transfers better to VGG-11 than either alone (46.8\% vs 39.3/25.7\%, single seed, preliminary). \textbf{H3 holds.}
+
+\begin{table}[t]
+\centering\small
+\caption{Transfer of the 10\% patch (TSR \%, EOT eval; mean $\pm$ std over source$\to$target pairs).}
+\label{tab:transfer}
+\begin{tabular}{lcc}
+\toprule
+Setting & pairs & TSR \\
+\midrule
+White-box (source = target) & 5 & $72.4\pm7.0$ \\
+Same architecture, other seed & 6 & $27.1\pm18.3$ \\
+Different architecture & 14 & $22.2\pm14.3$ \\
+\midrule
+Noise patch / no patch (floor) & -- & ${\le}4.7$ / ${\le}2.4$ \\
+\bottomrule
+\end{tabular}
+\repro{\texttt{python -m src.figures --phase 3}; experiment \texttt{scripts/run\_transfer.sh} (\texttt{configs/transfer.yaml}).}
+\end{table}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.85\textwidth]{fig5_approach.pdf}
+\caption{(a) Speed during the approach (median and IQR over 150 runs, $k=1$). (b) Share of frames read as Stop by distance to the line.}
+\label{fig:approach}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.85\textwidth]{fig6_stop_failure.pdf}
+\caption{(a) Stop failure and (b) speed at the line vs patch size, one line per smoothing window $k$ (mean $\pm$ std over seeds).}
+\label{fig:fail}
+\end{figure*}
+
+\subsection{RQ4: defenses against adaptive attackers}\label{sec:rq4}
+Table~\ref{tab:def} and Fig.~\ref{fig:def}. \emph{Preprocessing does not protect}, even before the attacker adapts: the non-adaptive patch keeps 89--94\% of its success, and BPDA recovers the rest; the EOT patch was already trained to survive blur and noise. \emph{Adversarial training is the only defense that helps}, partially: adaptive PGD-50 accuracy rises from 5.6\% (same seed, undefended) to 64.8\%, and adaptive patch TSR falls from 73.1\% to 38.8\%. A $3\times$ longer adaptive patch attack plateaus at the same loss (38.8\% vs 37.9\%), so this is not under-optimisation. It costs 6.6 points of clean accuracy and misreads 11.1\% of clean Stop signs, the single failed sanity check of the project, which we keep as a finding. \emph{The misleading numbers are adversarial training's non-adaptive ones} (90.1\% PGD accuracy, 10.9\% patch TSR): they reflect weak transfer to a very different model, not robustness. Every adaptive attack reaches 0.0\% with an unbounded budget. \textbf{H4 is mixed:} adversarial training gives more protection than predicted; preprocessing never looked effective, so the predicted illusion did not arise.
+
+\begin{table}[t]
+\centering\small
+\caption{Defenses: clean accuracy, PGD-50 accuracy ($\varepsilon=8/255$) and 10\% patch TSR, non-adaptive $\to$ adaptive attacker (\%).}
+\label{tab:def}
+\begin{tabular}{lccc}
+\toprule
+Defense & Clean & PGD-50 & Patch TSR \\
+\midrule
+None (3 seeds) & $98.9$ & $6.1$ & $68.1$ \\
+Adv.\ training (1 seed) & $92.7$ & $90.1\to\mathbf{64.8}$ & $10.9\to\mathbf{38.8}$ \\
+JPEG $q{=}50$ (3 seeds) & $98.0$ & $13.1\to\mathbf{11.5}$ & $60.6\to\mathbf{65.1}$ \\
+Median $3{\times}3$ (3 seeds) & $98.9$ & $9.0\to\mathbf{8.2}$ & $64.1\to\mathbf{65.8}$ \\
+\bottomrule
+\end{tabular}
+\repro{\texttt{python -m src.figures --phase 4}; experiment \texttt{scripts/run\_defense.sh} (\texttt{configs/defense.yaml}).}
+\end{table}
+
+\subsection{RQ5: from misclassification to driving behaviour}
+With a clean sign the car stops in 149 of 150 approaches, on average 0.50\,m before the line. Stop failure rises from 2.7\% (2\% patch) to 24\% (5\%), 93.3\% (10\%) and 100\% (15\%) (Table~\ref{tab:beh}, Fig.~\ref{fig:fail}); half of the cars fail at a patch of about 7\% of the sign. Above that threshold the car does not merely miss the stop: it obeys the fake limit and crosses at 60--70\,km/h, an overrun of 19--23\,m even with emergency braking from the line. Behaviour is \emph{worse} than single-image success (6\%$\to$24\% at 5\%, 68\%$\to$93\% at 10\%) because the controller needs Stop read consistently while braking, and non-target errors (Yield, No entry) also mean ``keep speed''. Fig.~\ref{fig:approach} shows why: far away the sign is smaller than the patch's training scales and is often read correctly; closer, the patch wins.
+
+Majority smoothing barely helps: in paired comparisons $k=5$ rescues at most 4 of 150 approaches and the 50\% threshold moves from 6.9\% to 7.0\%, because a sticker's errors are persistent, not transient. A controller that \emph{remembers} its first Stop reading, which we evaluate exactly from the saved traces (both controllers are identical until that reading), would cut the 10\% failure rate to 50.7\% and 5\% to 10.7\%; its false-stop cost on other signs cannot be measured here. With the attacker-chosen 10\% patch, 100\% of approaches fail. Harsher lighting leaves all conclusions unchanged. \textbf{H5 half holds:} the threshold is sharp, but majority smoothing does not raise it.
+
+\begin{table}[t]
+\centering\small
+\caption{Driving outcomes, 150 paired approaches per row (mean over 3 seeds).}
+\label{tab:beh}
+\begin{tabular}{lcccc}
+\toprule
+Patch & $k$ & Stop fail. & Speed at line & Overrun \\
+\midrule
+none & 1 & 0.7\% & 0.2 km/h & 0.0 m \\
+10\% & 1 & \textbf{93.3\%} & 60.1 km/h & 18.9 m \\
+10\% & 5 & 92.7\% & 59.3 km/h & 18.5 m \\
+15\% & 5 & 100\% & 69.0 km/h & 23.0 m \\
+\midrule
+10\%, Stop memory & 1 & 50.7\%$^\dagger$ & -- & -- \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^\dagger$Counterfactual computed exactly from the recorded traces.}
+\repro{\texttt{python -m src.figures --phase 5}; experiment \texttt{scripts/run\_planner.sh} (\texttt{configs/planner.yaml}).}
+\end{table}
+
+\section{Discussion and limitations}
+Three lessons generalise beyond this setup. First, \emph{measure at the level of behaviour}: a per-image success of 68\% understates a 93\% failure rate of the vehicle, and untargeted errors matter even when the targeted success is small. Second, \emph{the kind of temporal reasoning matters}: voting assumes independent errors and fails against a persistent sticker, whereas memory exploits the attack's weakness at long range. That gain may shrink against an attacker who adapts to the approach profile, which we did not test. Third, \emph{evaluate defenses adaptively}: here the illusion came from transfer, not from obfuscated gradients.
+
+These results complement the author's earlier work on control-command (steering) tampering in an automated-driving stack: perception attacks are filtered through the control layer, which can amplify or absorb them, so security must be evaluated end to end.
+
+\textbf{Limitations.} Everything is digital and simulated: no printed patches, no physical tests, no detector or tracker (detection is a size gate), and a kinematic simulator with a memoryless rule-based controller. Most results use one architecture; transfer sources and the adversarially trained model are single seeds. Only mild preprocessing and $L_\infty$ adversarial training were evaluated, not patch-specific or certified defenses. The attacker-chosen placement assumes the sign is centred in the crop and does not search over locations.
+
+\section{Conclusion}
+A universal sticker on 10\% of a Stop sign fools a strong classifier on two thirds of views and makes a simulated car run the stop line in 93\% of approaches. Common preprocessing defenses do not help, adversarial training helps only partially and at a cost, and frame voting does not help. Defenses for perception attacks should be judged by what the vehicle does.
+
+\section*{Ethics}
+All experiments use the public GTSRB dataset in simulation. No patch was printed or placed on a real sign, and none should be. The aim is to quantify risk and evaluate defenses.
+
+\section*{Reproducibility}
+All raw results (\texttt{results/*.jsonl}), patches, configs and code are in the repository; \texttt{bash scripts/make\_figures.sh} regenerates every table and figure byte-identically from them, and each experiment script records the git commit and config of every result row.
+
+{\small
+\bibliographystyle{plainnat}
+\bibliography{refs}
+}
+\end{document}
