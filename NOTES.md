@@ -56,3 +56,9 @@ A refuted hypothesis is a result too: report what happened.
 - **Saw:** under random placement nothing helps: 68.8 ± 5.1% (margin −0.6, cosine + more iterations +0.7 points, both within noise), so 68% is the ceiling of a patch that must work anywhere on the sign, not an optimiser failure. **Attacker-chosen placement: 84.1 ± 3.1%** under viewing changes, 99.6% without (+15 points; the untouched Phase 2 patch already gets 81.8% at the centre; a noise patch there stays at 0.2%). The 87% target was not reached. Behaviour: 100% stop failure at k = 1 (vs 93.3%). H2 stays partly refuted as pre-registered; the placed-patch number is reported as a separate, stated threat model.
 - **Next:** Phase 6 write-up.
 
+
+## Fri 4 Dec 2026 — Phase 6 (write-up)
+
+- **Ran:** Phase 2b breakdown stage (CPU): the Phase 2 10% patch's TSR by placement distance and by each viewing factor, on the same fixed draws; overall TSR matches the GPU numbers within 0.1 points (12/12 checks). `scripts/make_figures.sh` regenerates every figure and table (phases 1–5 and 2b) from `results/*.jsonl`; after the final commit a full re-run leaves `git status` clean (byte-identical). README rewritten; 6-page LaTeX report (`report/report.pdf`, 14 references, one reproduce line per table); CV entry drafted with the real numbers. Rigor checklist (plan §3) gone through item by item; all items hold. 56 tests pass.
+- **Saw:** why the 10% patch stops at ~68% under random placement: **placement** (84.5% within 3 px of the centre vs 59.3% at 7–9 px; 77.4% at 7–9 px even with no viewing change) and **apparent size** (31.1% at scale 0.7–0.8 vs ~84% at scale ≥ 1). Rotation, contrast, blur and noise barely matter (66–70% in every bin). Greyscale check of Figs. 1, 3–6 passes (markers, dashes, hatching).
+- **Next:** [B] reads the report and gets one outside reader for the README; [B] approves the CV entry; then tag `v1.0`.
