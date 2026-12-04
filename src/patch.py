@@ -32,7 +32,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from src.attacks import apply_patch, patch_side, sample_locations
+from src.attacks import apply_patch, fixed_locations, patch_side, sample_locations
 from src.data import class_subset, load_split, to_float
 from src.eot import EOT, TRANSFORM_TYPES, slice_params
 from src.models import load_model
@@ -53,7 +53,8 @@ def patch_file(cfg, size: float, seed: int, eot: bool, smoke: bool, ext: str = "
 # Training
 # ----------------------------------------------------------------------------
 def train_patch(model, x_train_u8, side: int, target: int, eot: EOT | None, iters: int, batch_size: int,
-                lr: float, central_frac: float, device, log_every: int = 100, param: str = "clamp"):
+                lr: float, central_frac: float, device, log_every: int = 100, param: str = "clamp",
+                loss_type: str = "logprob", kappa: float = 5.0, schedule: str | None = None, loc_fn=None):
     """Optimise one universal patch. Returns (patch [3,side,side] in [0,1], history list).
 
     model: one model, or a list of models (ensemble patch, Phase 3: the loss is the
@@ -61,6 +62,14 @@ def train_patch(model, x_train_u8, side: int, target: int, eot: EOT | None, iter
     param: 'clamp'   - optimise pixels directly, clip to [0,1] after each step (default)
            'sigmoid' - optimise unconstrained w, patch = sigmoid(w): always in (0,1), so no
                        pixel can get stuck at a clip boundary (convergence check, Phase 2)
+    Phase 2b options (defaults = the original Phase 2 attack, bit for bit):
+    loss_type: 'logprob' - minimise -log p(target)  (maximise the EOT expected log-probability)
+               'margin'  - Carlini-Wagner margin  max(max_{j!=t} z_j - z_t, -kappa)  on the logits:
+                           a sample stops pulling once the target wins by kappa, so the gradient
+                           goes to the samples that are not fooled yet (the TSR is a count of wins)
+    schedule:  None (constant lr) or 'cosine' (lr decays to 0 over `iters`)
+    loc_fn:    None (random location in the central region, as in Phase 2) or a function
+               n -> locations [n, 2] (e.g. attacker-chosen placement)
     """
     models = model if isinstance(model, (list, tuple)) else [model]
     init = torch.rand(3, side, side, device=device)
@@ -73,12 +82,22 @@ def train_patch(model, x_train_u8, side: int, target: int, eot: EOT | None, iter
     else:
         raise ValueError(param)
     opt = torch.optim.Adam([w], lr=lr)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=iters) if schedule == "cosine" else None
+    if schedule not in (None, "cosine") or loss_type not in ("logprob", "margin"):
+        raise ValueError((schedule, loss_type))
     target_vec = torch.full((batch_size,), target, device=device, dtype=torch.long)
+
+    def objective(lg):
+        if loss_type == "logprob":
+            return F.cross_entropy(lg, target_vec)
+        z_t = lg.gather(1, target_vec[:, None]).squeeze(1)
+        z_other = lg.masked_fill(F.one_hot(target_vec, lg.shape[1]).bool(), float("-inf")).max(1).values
+        return (z_other - z_t).clamp_min(-kappa).mean()
     n_train, history, tic = len(x_train_u8), [], time.time()
     for it in range(iters):
         idx = torch.randint(0, n_train, (batch_size,))
         x = to_float(x_train_u8[idx].to(device))
-        loc = sample_locations(batch_size, side, x.shape[-1], central_frac)
+        loc = sample_locations(batch_size, side, x.shape[-1], central_frac) if loc_fn is None else loc_fn(batch_size)
         patch = to_patch(w)
         xp = apply_patch(x, patch, loc)
         if eot is not None:
@@ -86,7 +105,7 @@ def train_patch(model, x_train_u8, side: int, target: int, eot: EOT | None, iter
         # cross-entropy towards the target = -mean log p(target | ...): minimising it
         # maximises the EOT objective (expected log-probability of the target class)
         all_logits = [m(xp) for m in models]
-        loss = sum(F.cross_entropy(lg, target_vec) for lg in all_logits) / len(models)
+        loss = sum(objective(lg) for lg in all_logits) / len(models)
         logits = all_logits[0]
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -96,6 +115,8 @@ def train_patch(model, x_train_u8, side: int, target: int, eot: EOT | None, iter
                 raise RuntimeError("patch.grad is zero: gradients do not reach the patch")
             print(f"  it 0: |patch.grad|_1 = {g:.3e} (non-zero: gradients reach the patch)")
         opt.step()
+        if sched is not None:
+            sched.step()
         if param == "clamp":
             with torch.no_grad():
                 w.clamp_(0.0, 1.0)
@@ -203,11 +224,18 @@ def stop_test_set(cfg, smoke: bool):
     return xs[:16] if smoke else xs
 
 
-def eval_basic(model, patch, side, xs, cfg, eot, device, smoke) -> dict:
-    """TSR/UMR of one patch on stop_test: 'none' (no transform) and 'eot' (fixed draws)."""
+def eval_basic(model, patch, side, xs, cfg, eot, device, smoke, fixed_jitter: int | None = None) -> dict:
+    """TSR/UMR of one patch on stop_test: 'none' (no transform) and 'eot' (fixed draws).
+    fixed_jitter: None = Phase 2 random placement; an int = attacker-chosen placement (centre +- jitter,
+    Phase 2b), from its own fixed generator. The viewing conditions are the SAME draws either way."""
     pe, d = cfg["patch_eval"], cfg["data"]
     n, draws = len(xs), (1 if smoke else cfg["patch_eval"]["draws"])
     _, loc1, loc_rep, params = eval_draws(cfg, eot, n, side, draws, device)
+    if fixed_jitter is not None:
+        gl = torch.Generator().manual_seed(pe["eval_seed"] + side + 1000)
+        H = d["image_size"]
+        loc1 = fixed_locations(n, side, H, fixed_jitter, gl)
+        loc_rep = fixed_locations(n * draws, side, H, fixed_jitter, gl)
     out = {}
     for cond, x_in, loc, prm in (("none", xs, loc1, None), ("eot", xs.repeat(draws, 1, 1, 1), loc_rep, params)):
         preds = predict_patched(model, x_in, patch, loc, prm, eot, device, pe["batch_size"])

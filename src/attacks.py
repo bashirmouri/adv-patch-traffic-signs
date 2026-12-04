@@ -116,6 +116,15 @@ def sample_locations(n: int, side: int, image_size: int = 64, central_frac: floa
     return torch.randint(lo, hi + 1, (n, 2), generator=generator)
 
 
+def fixed_locations(n: int, side: int, image_size: int = 64, jitter: int = 3,
+                    generator: torch.Generator | None = None) -> torch.Tensor:
+    """Attacker-chosen placement (Phase 2b): the patch is centred on the sign, with a uniform
+    placement error of +-jitter px per axis (a sticker is never stuck exactly in the same spot).
+    Returns top-left (row, col) [n, 2] long."""
+    c = (image_size - side) // 2
+    return c + torch.randint(-jitter, jitter + 1, (n, 2), generator=generator)
+
+
 def apply_patch(x: torch.Tensor, patch: torch.Tensor, loc: torch.Tensor) -> torch.Tensor:
     """Paste `patch` [3,s,s] onto every image of x [N,3,H,W] at top-left loc [N,2].
 

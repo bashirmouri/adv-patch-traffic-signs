@@ -80,3 +80,27 @@ def test_slice_params():
     p = eot.sample(10, generator=torch.Generator().manual_seed(0))
     s = slice_params(p, slice(2, 5))
     assert s["angle"].shape == (3,) and torch.equal(s["angle"], p["angle"][2:5])
+
+
+def test_fixed_locations_centred_with_jitter():
+    from src.attacks import fixed_locations
+    loc = fixed_locations(5000, 20, 64, 3, torch.Generator().manual_seed(0))
+    assert loc.min() == 22 - 3 and loc.max() == 22 + 3          # centre (64-20)//2 = 22, +-3 px
+    assert loc.min() >= 13 and (loc + 20).max() <= 64 - 13       # still inside the central 60%
+
+
+@pytest.mark.parametrize("loss_type", ["logprob", "margin"])
+def test_train_patch_phase2b_options(loss_type):
+    from src.attacks import fixed_locations
+    from src.patch import train_patch
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Flatten(), nn.Linear(3 * 64 * 64, 43)).eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    x = (torch.rand(32, 3, 64, 64) * 255).to(torch.uint8)
+    patch, hist = train_patch(model, x, 20, 5, None, 5, 8, 0.01, 0.6, "cpu", log_every=1,
+                              loss_type=loss_type, kappa=2.0, schedule="cosine",
+                              loc_fn=lambda n: fixed_locations(n, 20, 64, 3))
+    assert patch.shape == (3, 20, 20) and patch.min() >= 0 and patch.max() <= 1
+    if loss_type == "margin":
+        assert all(h["loss"] >= -2.0 - 1e-6 for h in hist)       # the margin is clipped at -kappa

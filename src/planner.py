@@ -37,7 +37,7 @@ import time
 import numpy as np
 import torch
 
-from src.attacks import apply_patch, patch_side, sample_locations
+from src.attacks import apply_patch, fixed_locations, patch_side, sample_locations
 from src.data import class_subset, load_split, to_float
 from src.eot import EOT
 from src.models import load_model
@@ -186,6 +186,9 @@ def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor
 
 def main() -> None:
     ap = base_argparser("Phase 5: approach simulator")
+    ap.add_argument("--strong", action="store_true",
+                    help="Phase 2b: re-run the 10%% approaches with every stronger patch in configs/strong.yaml "
+                         "(rows tagged attack=<variant>; the saved traces are not touched)")
     args = ap.parse_args()
     cfg = config_from_args(args)
     p, smoke = cfg["planner"], args.smoke
@@ -196,6 +199,8 @@ def main() -> None:
     xte, yte = load_split(cfg, "test")
     xs, _ = class_subset(xte, yte, cfg["data"]["stop_class"])            # the 270 held-out Stop signs
     traces = {}
+    if args.strong:
+        p["traces"] = False                      # keep planner_traces.npz = the Phase 5 traces
     for seed in p["seeds"]:
         ckpt = out_path(cfg, "checkpoints", checkpoint_name("resnet18", seed, False, smoke))
         if not ckpt.exists():
@@ -215,27 +220,36 @@ def main() -> None:
             lo, hi = r["contrast"]
             return (2 * u_b - 1) * r["brightness"], lo + (hi - lo) * u_c
 
-        grid = [("default", p["render"], s_, k_, True) for s_ in p["patch_sizes"] for k_ in p["k"]]
-        if p.get("sensitivity") and not smoke:
-            sv = p["sensitivity"]
-            grid += [("harsh", {**p["render"], **sv}, s_, k_, False) for s_ in sv["patch_sizes"] for k_ in sv["k"]]
+        if args.strong:      # (lighting, render, size, k, keep trace, Phase 2b variant)
+            sc = cfg["strong"]
+            grid = [("default", p["render"], sc["size"], k_, False, v) for v in sc["variants"] for k_ in sc["planner_k"]]
+        else:
+            grid = [("default", p["render"], s_, k_, True, None) for s_ in p["patch_sizes"] for k_ in p["k"]]
+            if p.get("sensitivity") and not smoke:
+                sv = p["sensitivity"]
+                grid += [("harsh", {**p["render"], **sv}, s_, k_, False, None)
+                         for s_ in sv["patch_sizes"] for k_ in sv["k"]]
         signs_cache = {}
-        for lighting_name, render, size, k, keep_trace in grid:
-            if size not in signs_cache:
+        for lighting_name, render, size, k, keep_trace, variant in grid:
+            key = (size, variant["name"] if variant else None)
+            if key not in signs_cache:
                 if size > 0:
-                    f = patch_file(cfg, size, seed, True, smoke)
+                    f = patch_file(cfg, size, seed, True, smoke, suffix=f"_strong_{variant['name']}" if variant else "")
                     if not f.exists():
-                        print(f"!! missing {f.name}, skipping size {size:.0%}")
+                        print(f"!! missing {f.name}, skipping")
                         continue
                     side = patch_side(size, cfg["data"]["image_size"])
                     patch = torch.load(f)["patch"]
                     # where the sticker sits on each run's sign: fixed for the whole approach
-                    loc = sample_locations(R, side, cfg["data"]["image_size"], cfg["patch"]["central_frac"],
-                                           torch.Generator().manual_seed(loc_seed + side))
-                    signs_cache[size] = apply_patch(clean, patch, loc)
+                    lg = torch.Generator().manual_seed(loc_seed + side)
+                    if variant and variant["placement"] == "fixed":
+                        loc = fixed_locations(R, side, cfg["data"]["image_size"], cfg["strong"]["fixed_jitter"], lg)
+                    else:
+                        loc = sample_locations(R, side, cfg["data"]["image_size"], cfg["patch"]["central_frac"], lg)
+                    signs_cache[key] = apply_patch(clean, patch, loc)
                 else:
-                    signs_cache[size] = clean
-            signs = signs_cache[size]
+                    signs_cache[key] = clean
+            signs = signs_cache[key]
             light_b, light_c = lighting(render)
             run_cfg = {**cfg, "planner": {**p, "render": render}}
             record = p["traces"] and keep_trace
@@ -243,7 +257,8 @@ def main() -> None:
             res = simulate(model, signs, d0, light_b, light_c, run_cfg, k, p["base_seed"] + 1000 * seed + 7,
                            device, record=record)
             fail = res["crossed"].float().mean().item() * 100
-            logger.log(exp="planner", lighting=lighting_name, seed=seed, size=size, k=k, runs=R,
+            tag = {"attack": variant["name"]} if variant else {}
+            logger.log(exp="planner", lighting=lighting_name, **tag, seed=seed, size=size, k=k, runs=R,
                        stop_failure_rate=fail,
                        timeouts=int(res["timeout"].sum()),
                        v_line_kmh_mean=res["v_line_kmh"].mean().item(),
@@ -256,7 +271,8 @@ def main() -> None:
                        crossed=[bool(x) for x in res["crossed"].tolist()],
                        img_idx=img_idx.tolist(), d0=[round(float(x), 3) for x in d0.tolist()],
                        sec=round(time.time() - tic, 1))
-            print(f"[sim] {lighting_name:7s} seed {seed} patch {size:4.0%} k={k}: stop failure {fail:5.1f}%  "
+            print(f"[sim] {lighting_name:7s} {tag.get('attack', 'phase2'):15s} seed {seed} patch {size:4.0%} k={k}: "
+                  f"stop failure {fail:5.1f}%  "
                   f"speed at line {res['v_line_kmh'].mean():5.1f} km/h  "
                   f"Stop frames {100 * res['frac_frames_stop'].mean():5.1f}%  "
                   f"S80 frames {100 * res['frac_frames_s80'].mean():5.1f}%  ({time.time() - tic:.0f}s)")

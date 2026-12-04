@@ -1,0 +1,31 @@
+# Phase 2b (follow-up, added 4 Dec, after Phases 2-5): can a STRONGER attack lift the 10% patch's
+# success under random viewing (68.1% in Phase 2) towards the 87% it reaches without transforms?
+#   python -m src.patch_strong --config configs/patch.yaml configs/strong.yaml
+#
+# Pre-registered before running (written into this file, committed before the Kaggle run):
+#   * 2 x 2 design: loss {logprob (Phase 2), margin (Carlini-Wagner)} x placement {random as in
+#     Phase 2, attacker-chosen: centred on the sign +- jitter px}. All four use cosine lr decay and
+#     3,000 iterations (top of the PDF's 2,000-3,000 range).
+#   * Patches are optimised on 80% of stop_train; the other 20% (validation) picks, PER PLACEMENT,
+#     the headline variant: the higher mean validation EOT TSR over the 3 seeds. stop_test is used
+#     only for the final numbers of ALL four variants, which are all reported.
+#   * The Phase 2 result (68.1%, H2 partly refuted) stands as the pre-registered result; this is a
+#     follow-up. Random placement keeps the PDF's threat model; attacker-chosen placement is a
+#     different, explicitly stated threat model (the attacker sticks the patch where they want).
+#   * Evaluation is identical to Phase 2: same 270 stop_test images, same 10 viewing draws per image.
+strong:
+  size: 0.10
+  seeds: [0, 1, 2]
+  iters: 3000
+  lr: 0.01
+  schedule: cosine
+  margin_kappa: 5.0          # margin loss: stop pushing once the target logit leads by 5 (not tuned)
+  fixed_jitter: 3            # attacker-chosen placement: +-3 px placement error per axis
+  val_frac: 0.2
+  val_seed: 4321
+  variants:
+    - {name: logprob_random, loss: logprob, placement: random}
+    - {name: margin_random, loss: margin, placement: random}
+    - {name: logprob_fixed, loss: logprob, placement: fixed}
+    - {name: margin_fixed, loss: margin, placement: fixed}
+  planner_k: [1, 5]          # Phase 5 re-run: every variant at 10%, k = 1 and 5, same 150 paired approaches

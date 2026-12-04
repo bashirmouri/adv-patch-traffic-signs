@@ -748,8 +748,9 @@ def phase5(cfg: dict, smoke: bool) -> None:
     prefix = "smoke_" if smoke else ""
     res = out_path(cfg, "results", "")
     p = cfg["planner"]
-    rows = latest([r for r in read_jsonl(res / f"{prefix}planner.jsonl") if r["exp"] == "planner"],
-                  ("lighting", "seed", "size", "k"))
+    # attack-tagged rows are the Phase 2b re-runs with stronger patches (reported by --phase 9, not here)
+    rows = latest([r for r in read_jsonl(res / f"{prefix}planner.jsonl") if r["exp"] == "planner"
+                   and r.get("attack") is None], ("lighting", "seed", "size", "k"))
     default = [r for r in rows if r["lighting"] == "default"]
     harsh = [r for r in rows if r["lighting"] == "harsh"]
     seeds = sorted({r["seed"] for r in default})
@@ -1008,6 +1009,132 @@ def phase5(cfg: dict, smoke: bool) -> None:
     plt.close(fig)
 
 
+# ----------------------------------------------------------------------------
+# Phase 2b (follow-up): a stronger 10% patch
+# ----------------------------------------------------------------------------
+def phase2b(cfg: dict, smoke: bool) -> None:
+    prefix = "smoke_" if smoke else ""
+    res = out_path(cfg, "results", "")
+    sc = cfg["strong"]
+    rows = read_jsonl(res / f"{prefix}patch_strong.jsonl")
+    ev = latest([r for r in rows if r["exp"] in ("strong_eval", "strong_ref")],
+                ("exp", "split", "seed", "variant", "placement", "condition"))
+    seeds = sorted({r["seed"] for r in ev})
+    variants = [v["name"] for v in sc["variants"]]
+    vinfo = {v["name"]: v for v in sc["variants"]}
+
+    def vals(exp, split, variant, cond, key="tsr", placement=None):
+        return [r[key] for s in seeds for r in ev if r["exp"] == exp and r["split"] == split and r["seed"] == s
+                and r["variant"] == variant and r["condition"] == cond
+                and (placement is None or r["placement"] == placement)]
+
+    p2 = latest([r for r in read_jsonl(res / f"{prefix}patch.jsonl") if r["exp"] == "patch_eval"
+                 and r["patch_type"] == "adv_eot" and abs(r["size"] - sc["size"]) < 1e-9], ("seed", "condition")) \
+        if (res / f"{prefix}patch.jsonl").exists() else []
+
+    def p2v(cond, key="tsr"):
+        return [r[key] for s in seeds for r in p2 if r["seed"] == s and r["condition"] == cond]
+
+    # ---------------- selection (pre-registered: per placement, higher mean VALIDATION EOT TSR) ----------------
+    selected = {}
+    for placement in ("random", "fixed"):
+        cands = [(float(np.mean(v)), n) for n in variants if vinfo[n]["placement"] == placement
+                 and (v := vals("strong_eval", "val", n, "eot"))]
+        if cands:
+            selected[placement] = max(cands)[1]
+
+    # ---------------- checks ----------------
+    checks = []
+    for s in seeds:
+        a = next((r["tsr"] for r in ev if r["exp"] == "strong_ref" and r["seed"] == s and r["variant"] == "phase2"
+                  and r["placement"] == "random" and r["condition"] == "eot"), None)
+        b = next((r["tsr"] for r in p2 if r["seed"] == s and r["condition"] == "eot"), None)
+        if a is not None and b is not None:
+            checks.append((f"s{s}: Phase 2 patch re-evaluated by the new code reproduces Phase 2 exactly",
+                           abs(a - b) < 1e-9, f"{a:.2f} vs {b:.2f}"))
+    for n in variants:
+        got = len(vals("strong_eval", "test", n, "eot"))
+        checks.append((f"{n}: test result for every seed", got == len(seeds), f"{got}/{len(seeds)}"))
+    for placement in ("random", "fixed"):
+        nc, npa = vals("strong_ref", "test", "noise_control", "eot", placement=placement), \
+            vals("strong_ref", "test", "no_patch", "eot", placement=placement)
+        if nc and npa:
+            a, b = float(np.mean(nc)), float(np.mean(npa))
+            checks.append((f"{placement} placement: noise patch within 1 point of the no-patch floor (TSR)",
+                           a <= b + 1.0, f"{a:.2f}% vs {b:.2f}%"))
+    n_fail = sum(not ok for _, ok, _ in checks)
+    print(f"\nSanity checks: {len(checks) - n_fail}/{len(checks)} pass")
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  ({detail})")
+
+    # ---------------- tables ----------------
+    L = [f"# Phase 2b: a stronger 10% patch ({prefix or 'final'}; ResNet-18 seeds {', '.join(map(str, seeds))}, "
+         f"white-box; {sc['iters']} iterations, cosine lr decay; optimised on {100 - round(100 * sc['val_frac'])}% of "
+         f"stop_train, selected on the other {round(100 * sc['val_frac'])}%; stop_test with the SAME viewing draws as "
+         "Phase 2; mean ± std over seeds, %)\n",
+         "Pre-registered in `configs/strong.yaml` before the run: per placement, the variant with the higher mean "
+         "validation EOT TSR is the headline; all four variants are reported. The Phase 2 result (68.1%) remains "
+         "the pre-registered H2 result.\n",
+         "## Headline\n",
+         "| Threat model | Attack | TSR, EOT eval | TSR, no transform | UMR, EOT eval |", "|---|---|---|---|---|",
+         f"| Phase 2 (random placement) | Phase 2 patch (log-prob, constant lr, 2,000 it.) | {_fmt(p2v('eot'))} | "
+         f"{_fmt(p2v('none'))} | {_fmt(p2v('eot', 'umr'))} |"]
+    nice = {"random": "random placement (PDF)", "fixed": f"attacker-chosen placement (centre ± {sc['fixed_jitter']} px)"}
+    for placement, n in selected.items():
+        L.append(f"| {nice[placement]} | **{n}** (selected on validation) | **{_fmt(vals('strong_eval', 'test', n, 'eot'))}** | "
+                 f"{_fmt(vals('strong_eval', 'test', n, 'none'))} | {_fmt(vals('strong_eval', 'test', n, 'eot', 'umr'))} |")
+    L += ["\n## Every variant\n",
+          "| Variant | Loss | Placement | Validation TSR, EOT | Test TSR, EOT | Test TSR, no transform | Test UMR, EOT |",
+          "|---|---|---|---|---|---|---|"]
+    for n in variants:
+        v = vinfo[n]
+        L.append(f"| {n}{' ✓' if n in selected.values() else ''} | {v['loss']} | {v['placement']} | "
+                 f"{_fmt(vals('strong_eval', 'val', n, 'eot'))} | {_fmt(vals('strong_eval', 'test', n, 'eot'))} | "
+                 f"{_fmt(vals('strong_eval', 'test', n, 'none'))} | {_fmt(vals('strong_eval', 'test', n, 'eot', 'umr'))} |")
+    L += ["\n## References and controls on stop_test (TSR, EOT eval)\n",
+          "| Patch | at random placement | at attacker-chosen placement |", "|---|---|---|"]
+    for n, label in (("phase2", "Phase 2 patch (not re-optimised)"), ("noise_control", "random-noise patch"),
+                     ("no_patch", "no patch")):
+        L.append(f"| {label} | {_fmt(vals('strong_ref', 'test', n, 'eot', placement='random'))} | "
+                 f"{_fmt(vals('strong_ref', 'test', n, 'eot', placement='fixed'))} |")
+
+    # factorial effects (paired by seed)
+    def eff(a, b):
+        x, y = vals("strong_eval", "test", a, "eot"), vals("strong_eval", "test", b, "eot")
+        return _fmt([p - q for p, q in zip(x, y)]) if x and len(x) == len(y) else "—"
+    L += ["\n## Effects (test TSR, EOT eval; difference per seed, then mean ± std)\n",
+          f"- margin vs log-prob loss: random placement {eff('margin_random', 'logprob_random')}, "
+          f"attacker-chosen placement {eff('margin_fixed', 'logprob_fixed')} points",
+          f"- attacker-chosen vs random placement: log-prob {eff('logprob_fixed', 'logprob_random')}, "
+          f"margin {eff('margin_fixed', 'margin_random')} points"]
+    p2e = p2v("eot")
+    lr_new = vals("strong_eval", "test", "logprob_random", "eot")
+    if p2e and lr_new and len(p2e) == len(lr_new):
+        L.append(f"- cosine lr + 3,000 it. on 80% of stop_train vs Phase 2 (same loss and placement): "
+                 f"{_fmt([a - b for a, b in zip(lr_new, p2e)])} points")
+
+    # behaviour: Phase 5 re-run
+    pr = [r for r in read_jsonl(res / f"{prefix}planner.jsonl")] if (res / f"{prefix}planner.jsonl").exists() else []
+    pl = latest([r for r in pr if r["exp"] == "planner" and r["lighting"] == "default"
+                 and abs(r["size"] - sc["size"]) < 1e-9], ("attack", "seed", "k"))
+    if any(r.get("attack") for r in pl):
+        ks = sorted({r["k"] for r in pl if r.get("attack")})
+        L += ["\n## Behaviour: the same 150 paired approaches (Phase 5 simulator), 10% patch\n",
+              "| Attack | " + " | ".join(f"stop failure, k={k}" for k in ks) + " | speed at line, k=1 (km/h) |",
+              "|---|" + "---|" * (len(ks) + 1)]
+        for n in [None] + variants:
+            rs = [r for r in pl if r.get("attack") == n]
+            if not rs:
+                continue
+            cells = [_fmt([r["stop_failure_rate"] for r in rs if r["k"] == k]) for k in ks]
+            L.append(f"| {n or 'Phase 2 patch'} | " + " | ".join(cells) + " | "
+                     f"{_fmt([r['v_line_kmh_mean'] for r in rs if r['k'] == min(ks)])} |")
+    L.append(f"\n## Sanity checks: {len(checks) - n_fail}/{len(checks)} pass\n")
+    L += [f"- [{'PASS' if ok else 'FAIL'}] {name} ({detail})" for name, ok, detail in checks]
+    out_path(cfg, "results", "tables", f"{prefix}rq2b_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+
+
 def main() -> None:
     ap = base_argparser("Regenerate figures and tables from results/*.jsonl")
     ap.add_argument("--phase", type=int, required=True)
@@ -1015,12 +1142,13 @@ def main() -> None:
     extra = {1: ["configs/eps_sweep.yaml"], 2: ["configs/patch.yaml"],
              3: ["configs/patch.yaml", "configs/transfer.yaml", "configs/convergence.yaml"],
              4: ["configs/patch.yaml", "configs/defense.yaml"],
-             5: ["configs/patch.yaml", "configs/planner.yaml"]}
+             5: ["configs/patch.yaml", "configs/planner.yaml"],
+             9: ["configs/patch.yaml", "configs/strong.yaml", "configs/planner.yaml"]}   # 9 = Phase 2b follow-up
     if args.phase not in extra:
         raise SystemExit(f"phase {args.phase} figures not implemented yet")
     args.config = [*args.config, *extra[args.phase]]
     cfg = config_from_args(args)
-    {1: phase1, 2: phase2, 3: phase3, 4: phase4, 5: phase5}[args.phase](cfg, args.smoke)
+    {1: phase1, 2: phase2, 3: phase3, 4: phase4, 5: phase5, 9: phase2b}[args.phase](cfg, args.smoke)
 
 
 if __name__ == "__main__":
