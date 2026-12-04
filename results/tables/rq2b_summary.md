@@ -43,7 +43,44 @@ Pre-registered in `configs/strong.yaml` before the run: per placement, the varia
 | logprob_fixed | 100.0 ± 0.0 | 99.3 ± 1.2 | 67.0 ± 1.9 |
 | margin_fixed | 100.0 ± 0.0 | 100.0 ± 0.0 | 67.4 ± 0.9 |
 
-## Sanity checks: 9/9 pass
+## Why ~68%: the Phase 2 10% patch, TSR by placement and viewing factor
+
+Same 3 × 2,700 fixed views as Phase 2 (pooled over seeds); each factor binned on its own. Computed on cpu.
+
+| Factor | bin | views | TSR |
+|---|---|---|---|
+| distance of the patch from the centre position (px, max over axes) | [0, 3.5) | 1047 | 84.5 |
+| distance of the patch from the centre position (px, max over axes) | [3.5, 6.5) | 2766 | 75.6 |
+| distance of the patch from the centre position (px, max over axes) | [6.5, 9.5) | 4287 | 59.3 |
+| scale (< 1 = sign smaller / farther) | [0.7, 0.8) | 1638 | 31.1 |
+| scale (< 1 = sign smaller / farther) | [0.8, 0.9) | 1686 | 65.0 |
+| scale (< 1 = sign smaller / farther) | [0.9, 1) | 1497 | 77.6 |
+| scale (< 1 = sign smaller / farther) | [1, 1.1) | 1623 | 84.2 |
+| scale (< 1 = sign smaller / farther) | [1.1, 1.2001) | 1656 | 83.8 |
+| |rotation| (degrees) | [0, 5) | 2064 | 66.7 |
+| |rotation| (degrees) | [5, 10) | 2055 | 70.1 |
+| |rotation| (degrees) | [10, 15) | 1983 | 69.6 |
+| |rotation| (degrees) | [15, 20.001) | 1998 | 66.2 |
+| brightness offset | [-0.3001, -0.15) | 2007 | 68.1 |
+| brightness offset | [-0.15, -0.05) | 1275 | 72.9 |
+| brightness offset | [-0.05, 0.05) | 1353 | 71.8 |
+| brightness offset | [0.05, 0.15) | 1368 | 69.3 |
+| brightness offset | [0.15, 0.3001) | 2097 | 62.3 |
+| contrast | [0.7, 0.85) | 2094 | 68.3 |
+| contrast | [0.85, 1) | 2034 | 70.0 |
+| contrast | [1, 1.15) | 1965 | 67.5 |
+| contrast | [1.15, 1.3001) | 2007 | 66.8 |
+| blur σ (px) | [0, 0.5) | 2631 | 69.4 |
+| blur σ (px) | [0.5, 1) | 2865 | 68.3 |
+| blur σ (px) | [1, 1.5001) | 2604 | 66.7 |
+| noise std | [0, 0.01) | 2724 | 67.8 |
+| noise std | [0.01, 0.02) | 2553 | 68.3 |
+| noise std | [0.02, 0.0301) | 2823 | 68.3 |
+| distance from centre, NO viewing change | [0, 3.5) | 114 | 100.0 |
+| distance from centre, NO viewing change | [3.5, 6.5) | 267 | 97.0 |
+| distance from centre, NO viewing change | [6.5, 9.5) | 429 | 77.4 |
+
+## Sanity checks: 12/12 pass
 
 - [PASS] s0: Phase 2 patch re-evaluated by the new code reproduces Phase 2 exactly (73.11 vs 73.11)
 - [PASS] s1: Phase 2 patch re-evaluated by the new code reproduces Phase 2 exactly (66.67 vs 66.67)
@@ -54,3 +91,6 @@ Pre-registered in `configs/strong.yaml` before the run: per placement, the varia
 - [PASS] margin_fixed: test result for every seed (3/3)
 - [PASS] random placement: noise patch within 1 point of the no-patch floor (TSR) (0.27% vs 0.30%)
 - [PASS] fixed placement: noise patch within 1 point of the no-patch floor (TSR) (0.23% vs 0.30%)
+- [PASS] breakdown s0: overall TSR within 0.1 points of Phase 2 (cpu vs GPU) (73.11 vs 73.11)
+- [PASS] breakdown s1: overall TSR within 0.1 points of Phase 2 (cpu vs GPU) (66.67 vs 66.67)
+- [PASS] breakdown s2: overall TSR within 0.1 points of Phase 2 (cpu vs GPU) (64.70 vs 64.67)
