@@ -675,9 +675,12 @@ def phase4(cfg: dict, smoke: bool) -> None:
         if d == "none" or not (t["tsr_na"] and t["tsr_ad"]):
             continue
         na, ad = float(np.mean(t["tsr_na"])), float(np.mean(t["tsr_ad"]))
-        base = float(np.mean(S["none"]["tsr_na"])) if S.get("none", {}).get("tsr_na") else float("nan")
+        # like-for-like baseline: the undefended model(s) of the SAME seeds (Defense A is seed 0 only)
+        bv = [v for s in t["seeds"] if (v := patch("none", s, "nonadaptive")) is not None]
+        base = float(np.mean(bv)) if bv else float("nan")
         L.append(f"- {DEF_NICE[d]}: {na:.1f}% non-adaptive → **{ad:.1f}%** adaptive "
-                 f"(no defense: {base:.1f}%). The non-adaptive number understates the attacker by {ad - na:+.1f} points.")
+                 f"(no defense, same seed(s): {base:.1f}%). The non-adaptive number understates the attacker by "
+                 f"{ad - na:+.1f} points; the adaptive attacker keeps {100 * ad / base:.0f}% of its undefended success.")
     L.append(f"\n## Sanity checks: {len(checks) - n_fail}/{len(checks)} pass\n")
     L += [f"- [{'PASS' if ok else 'FAIL'}] {name} ({detail})" for name, ok, detail in checks]
     out_path(cfg, "results", "tables", f"{prefix}rq4_summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
