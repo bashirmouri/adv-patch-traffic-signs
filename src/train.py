@@ -23,8 +23,9 @@ from src.utils import (ResultsLogger, accuracy, base_argparser, config_from_args
                        out_path, set_seed)
 
 
-def checkpoint_name(model_name: str, seed: int, adv: bool, smoke: bool = False) -> str:
-    return f"{model_name}_s{seed}{'_adv' if adv else ''}{'_smoke' if smoke else ''}.pt"
+def checkpoint_name(model_name: str, seed: int, adv: bool, smoke: bool = False, tag: str = "") -> str:
+    """tag: v1.1 variants, e.g. '_erase' (occlusion-augmented). Empty = the v1.0 names, unchanged."""
+    return f"{model_name}_s{seed}{'_adv' if adv else ''}{tag}{'_smoke' if smoke else ''}.pt"
 
 
 @torch.no_grad()
@@ -68,8 +69,13 @@ def train(cfg: dict, seed: int, smoke: bool = False) -> dict:
     use_amp = t["amp"] and device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     augment = train_augmentation().to(device)
+    erase = t.get("erase")                       # v1.1 optional: occlusion augmentation (None = v1.0)
+    if erase:
+        from src.data import NoiseErasing
+        eraser = NoiseErasing(erase["p"], erase["area"], erase["ratio"])
+    tag = "_erase" if erase else ""
 
-    ckpt_path = out_path(cfg, "checkpoints", checkpoint_name(t["model"], seed, t["adv"], smoke))
+    ckpt_path = out_path(cfg, "checkpoints", checkpoint_name(t["model"], seed, t["adv"], smoke, tag))
     start_epoch, history = 0, []
     if ckpt_path.exists():
         ckpt = torch.load(ckpt_path, map_location=device)
@@ -92,6 +98,8 @@ def train(cfg: dict, seed: int, smoke: bool = False) -> dict:
             xb, yb = to_float(xb.to(device, non_blocking=True)), yb.to(device, non_blocking=True)
             with torch.no_grad():
                 xb = augment(xb).clamp(0.0, 1.0)
+                if erase:
+                    xb = eraser(xb)
             if t["adv"]:
                 # Madry et al.: train on the worst case inside the eps-ball.
                 # Attack generated in eval mode so BatchNorm statistics are not
@@ -135,6 +143,8 @@ def train(cfg: dict, seed: int, smoke: bool = False) -> dict:
         "stop_acc": accuracy(predict(model, xs, device), ys),
         "n_test": len(yte), "checkpoint": str(ckpt_path), "history": history,
     }
+    if erase:
+        result["erase"] = erase
     # Smoke runs log to a separate, git-ignored file so they never pollute real results.
     ResultsLogger(out_path(cfg, "results", ("smoke_" if smoke else "") + "train.jsonl"), cfg).log(**result)
     print(f"[{t['model']} seed {seed}{' adv' if t['adv'] else ''}] clean test acc = {result['clean_acc']:.2f}%, "

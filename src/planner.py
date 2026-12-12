@@ -34,14 +34,17 @@ from __future__ import annotations
 
 import time
 
+import itertools
+
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from src.attacks import apply_patch, fixed_locations, patch_side, sample_locations
 from src.data import class_subset, load_split, to_float
 from src.eot import EOT
 from src.models import load_model
-from src.patch import patch_file
+from src.patch import control_patch, patch_file
 from src.train import checkpoint_name
 from src.utils import ResultsLogger, base_argparser, config_from_args, get_device, out_path
 
@@ -84,16 +87,41 @@ def acceleration(kind, target, v, d, ctl) -> torch.Tensor:
     return torch.where(kind == BRAKE, a_brake, torch.where(kind == TRACK, a_track, torch.zeros_like(v)))
 
 
+def crop_frames(frames: torch.Tensor, px: torch.Tensor, nz: torch.Tensor) -> torch.Tensor:
+    """Detector-crop camera: image i is downsampled to px[i] x px[i] (area averaging), sensor noise nz[i]
+    (drawn at full size; its top-left px x px block is used) is added at that resolution, and the result
+    is resized back to the classifier's input size (bilinear). px >= input size: noise only."""
+    H = frames.shape[-1]
+    out = torch.empty_like(frames)
+    for r in torch.unique(px).tolist():
+        m = px == r
+        if r >= H:
+            out[m] = (frames[m] + nz[m]).clamp(0, 1)
+            continue
+        low = (F.interpolate(frames[m], size=(r, r), mode="area") + nz[m][..., :r, :r]).clamp(0, 1)
+        out[m] = F.interpolate(low, size=(H, H), mode="bilinear", align_corners=False).clamp(0, 1)
+    return out
+
+
 @torch.no_grad()
 def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor, light_c: torch.Tensor,
-             cfg: dict, k: int, frame_seed: int, device, record: bool = False) -> dict:
+             cfg: dict, k: int, frame_seed: int, device, record: bool = False, latch: bool = False) -> dict:
     """Simulate R approaches at once.
 
     signs   [R,3,64,64] float in [0,1]: the sign each run approaches, patch ALREADY applied
     d0      [R] start distance (m); light_b/light_c [R]: per-run brightness offset / contrast
+    latch   v1.1: once the k-frame decision is Stop, keep braking to the line for the rest of the run
+            ("Stop memory"). False = the v1.0 controller, unchanged.
+    Distance model (cfg planner.camera.model, v1.1):
+      'shrink' (v1.0, default): the sign is drawn at scale s = min(1, d_ref/d) INSIDE the 64x64 frame
+      'crop'   : a detector crop. The whole image is downsampled to p = round(64 s) px (area averaging),
+                 sensor noise is added at p x p, and it is resized back to 64x64 (bilinear) for the
+                 classifier. Same detection gate (s >= min_scale) and the same random draws as 'shrink'.
     Returns per-run tensors (CPU) and, if record, per-frame traces [T, R].
     """
     p, cam, ctl, rd = cfg["planner"], cfg["planner"]["camera"], cfg["planner"]["controller"], cfg["planner"]["render"]
+    dist_model = cam.get("model", "shrink")
+    assert dist_model in ("shrink", "crop"), dist_model
     R, dt = len(signs), p["dt"]
     eot = EOT(image_size=signs.shape[-1])
     signs, d0, light_b, light_c = signs.to(device), d0.to(device), light_b.to(device), light_c.to(device)
@@ -107,6 +135,8 @@ def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor
     crossed = torch.zeros_like(alive)
     v_line = torch.zeros(R, device=device)
     first_stop_d = torch.full((R,), float("nan"), device=device)   # distance of the first "Stop" decision
+    first_stop_v = torch.full((R,), float("nan"), device=device)   # speed at that moment
+    latched = torch.zeros_like(alive)
     n_frames = torch.zeros(R, device=device)
     n_stop = torch.zeros(R, device=device)
     n_s80 = torch.zeros(R, device=device)
@@ -133,8 +163,13 @@ def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor
             prm["angle"], prm["scale"] = angle[ic].to(device), scale[idx]
             prm["brightness"] = light_b[idx] + jb[ic].to(device)
             prm["contrast"], prm["sigma"] = light_c[idx], sigma[ic].to(device)
-            frames = eot(signs[idx], prm)                                   # geometry, lighting, blur
-            frames = (frames + noise[ic].to(device) * nstd[ic].to(device).view(n, 1, 1, 1)).clamp(0, 1)
+            nz = noise[ic].to(device) * nstd[ic].to(device).view(n, 1, 1, 1)
+            if dist_model == "shrink":
+                frames = eot(signs[idx], prm)                               # geometry, lighting, blur
+                frames = (frames + nz).clamp(0, 1)
+            else:
+                prm["scale"] = torch.ones(n, device=device)                 # the crop is tight on the sign
+                frames = crop_frames(eot(signs[idx], prm), (scale[idx] * signs.shape[-1]).round().long(), nz)
             lab = model(frames).argmax(1)
             hist[idx] = torch.cat([hist[idx, 1:], lab.unsqueeze(1)], 1)
             dec = majority(hist[idx])
@@ -146,6 +181,10 @@ def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor
             n_s80[idx] += (lab == 5).float()
             newly = (dec == STOP) & torch.isnan(first_stop_d[idx])
             first_stop_d[idx[newly]] = d[idx[newly]]
+            first_stop_v[idx[newly]] = v[idx[newly]]
+            latched[idx] |= dec == STOP
+        if latch:
+            kind = torch.where(latched, torch.full_like(kind, BRAKE), kind)
         # ---------------- control + kinematics ----------------
         a = acceleration(kind, target, v, d, ctl)
         v_new = (v + a * dt).clamp_min(0.0)
@@ -176,6 +215,7 @@ def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor
         "overrun_m": (v_line ** 2 / (2 * p["a_emergency"])).cpu(),
         "stop_position_m": torch.where(stopped & ~crossed, d, torch.full_like(d, float("nan"))).cpu(),
         "first_stop_decision_m": first_stop_d.cpu(),
+        "first_stop_v_kmh": (first_stop_v * 3.6).cpu(),
         "frac_frames_stop": (n_stop / n_frames.clamp_min(1)).cpu(),
         "frac_frames_s80": (n_s80 / n_frames.clamp_min(1)).cpu(),
     }
@@ -184,15 +224,183 @@ def simulate(model, signs: torch.Tensor, d0: torch.Tensor, light_b: torch.Tensor
     return out
 
 
+# ----------------------------------------------------------------------------
+# v1.1 follow-up (design pre-registered in NOTES.md, 12 Dec 2026; configs/v11.yaml)
+# ----------------------------------------------------------------------------
+def make_scenario(p: dict, xs: torch.Tensor, R: int, gseed: int) -> dict:
+    """The per-run scenario, drawn exactly as in main() (v1.0): same generator, same order of draws."""
+    g = torch.Generator().manual_seed(gseed)
+    img_idx = torch.randint(0, len(xs), (R,), generator=g)
+    d0 = p["vehicle"]["d0"] + (2 * torch.rand(R, generator=g) - 1) * p["vehicle"]["d0_jitter"]
+    u_b, u_c = torch.rand(R, generator=g), torch.rand(R, generator=g)
+    loc_seed = int(torch.randint(0, 2**31 - 1, (1,), generator=g))
+    r = p["render"]
+    lo, hi = r["contrast"]
+    return {"img_idx": img_idx, "d0": d0, "light_b": (2 * u_b - 1) * r["brightness"],
+            "light_c": lo + (hi - lo) * u_c, "loc_seed": loc_seed, "clean": to_float(xs[img_idx])}
+
+
+def run_v11(cfg: dict, smoke: bool, device) -> None:
+    """Blocks (all rows -> results/v11.jsonl, exp='v11_sim', tagged by block):
+      main    undefended ResNet-18 s0-2, 50 runs: no patch + {adv, grey, noise} x sizes (+ the resolution-
+              adaptive 'far' 10% patch), x distance model x controller (none / latch) x k
+      dref    crop model, d_ref sensitivity: no patch and the 10% adversarial patch, k = 1
+      robust  seed 0, 150 runs: undefended vs adversarially trained model x {none, adv (Phase 2), robust's
+              adaptive patch}, x distance model x controller x k
+      nonstop clean NON-Stop signs (cost of memory): 500 runs per seed, undefended s0-2 and the robust model
+    """
+    p, v = cfg["planner"], cfg["v11"]
+    H = cfg["data"]["image_size"]
+    if smoke:
+        v = {**v, "seeds": [0], "runs": 4, "patch_sizes": [0.10], "k": [1, 3], "d_ref_sensitivity": [20],
+             "robust": {**v["robust"], "runs": 4, "k": [1]}, "nonstop": {**v["nonstop"], "runs": 6}}
+    logger = ResultsLogger(out_path(cfg, "results", ("smoke_" if smoke else "") + "v11.jsonl"), cfg)
+    xte, yte = load_split(cfg, "test")
+    xs, _ = class_subset(xte, yte, cfg["data"]["stop_class"])
+    non = yte != cfg["data"]["stop_class"]
+    xn, yn = xte[non], yte[non]
+    traces = {}
+
+    def model_for(name, seed):
+        ck = out_path(cfg, "checkpoints", checkpoint_name("resnet18", seed, name == "robust", smoke))
+        if not ck.exists():
+            print(f"!! missing {ck.name}, skipping")
+            return None
+        return load_model("resnet18", cfg, ck, device)
+
+    def patch_for(kind, size, seed):
+        side = patch_side(size, H)
+        if kind in ("grey", "noise"):
+            return control_patch(kind, side, seed, "cpu")
+        f = {"adv": patch_file(cfg, size, seed, True, smoke),
+             "far": patch_file(cfg, size, seed, True, smoke, suffix="_far"),
+             "robust_adaptive": patch_file(cfg, size, seed, True, smoke, prefix=v["robust"]["adaptive_prefix"])}[kind]
+        if not f.exists():
+            print(f"!! missing {f.name}, skipping")
+            return None
+        return torch.load(f, map_location="cpu")["patch"].float()
+
+    def signs_for(sc, kind, size, seed):
+        if kind == "none":
+            return sc["clean"]
+        patch = patch_for(kind, size, seed)
+        if patch is None:
+            return None
+        side = patch_side(size, H)
+        lg = torch.Generator().manual_seed(sc["loc_seed"] + side)      # same sticker spot as v1.0 / every type
+        loc = sample_locations(len(sc["clean"]), side, H, cfg["patch"]["central_frac"], lg)
+        return apply_patch(sc["clean"], patch, loc)
+
+    def sim(block, model, model_name, seed, sc, signs, kind, size, dist, ctrl, k, frame_seed, d_ref=None,
+            record_key=None, labels=None):
+        cam = {**p["camera"], "model": dist, **({"d_ref": d_ref} if d_ref is not None else {})}
+        run_cfg = {**cfg, "planner": {**p, "camera": cam}}
+        tic = time.time()
+        res = simulate(model, signs, sc["d0"], sc["light_b"], sc["light_c"], run_cfg, k, frame_seed, device,
+                       record=record_key is not None, latch=ctrl == "latch")
+        any_stop = ~torch.isnan(res["first_stop_decision_m"])
+        stopped = res["stopped_before_line"]
+        nan2none = lambda t: [None if np.isnan(x) else round(float(x), 4) for x in t.tolist()]
+        row = dict(exp="v11_sim", block=block, distance_model=dist, controller=ctrl, model=model_name, seed=seed,
+                   signs="stop" if labels is None else "nonstop", patch_type=kind, size=size, k=k,
+                   d_ref=cam["d_ref"], runs=len(signs),
+                   stop_failure_rate=res["crossed"].float().mean().item() * 100,
+                   stopped_rate=stopped.float().mean().item() * 100,
+                   any_stop_decision_rate=any_stop.float().mean().item() * 100,
+                   timeouts=int(res["timeout"].sum()),
+                   v_line_kmh_mean=res["v_line_kmh"].mean().item(),
+                   overrun_m_mean=res["overrun_m"].mean().item(),
+                   frac_frames_stop=res["frac_frames_stop"].mean().item() * 100,
+                   frac_frames_s80=res["frac_frames_s80"].mean().item() * 100,
+                   crossed=[bool(x) for x in res["crossed"].tolist()],
+                   stopped=[bool(x) for x in stopped.tolist()],
+                   per_run={key: nan2none(res[key]) for key in
+                            ("v_line_kmh", "overrun_m", "first_stop_decision_m", "first_stop_v_kmh",
+                             "frac_frames_stop", "frac_frames_s80")},
+                   img_idx=sc["img_idx"].tolist(), sec=round(time.time() - tic, 1))
+        if labels is not None:
+            row["labels"] = labels.tolist()
+        logger.log(**row)
+        print(f"[v11 {block:7s}] {dist:6s} {ctrl:5s} {model_name:10s} s{seed} {kind:15s} {size:4.0%} k={k} "
+              f"d_ref={cam['d_ref']}: failure {row['stop_failure_rate']:5.1f}%  stopped {row['stopped_rate']:5.1f}%  "
+              f"any-Stop {row['any_stop_decision_rate']:5.1f}%  v_line {row['v_line_kmh_mean']:5.1f}  "
+              f"({row['sec']:.0f}s)")
+        if record_key is not None:
+            tr = res["trace"]
+            for name, arr, dt_ in (("v", tr["v"], np.float32), ("d", tr["d"], np.float32),
+                                   ("dec", tr["decision"], np.int16), ("t", tr["t"], np.float32)):
+                traces[f"{record_key}_{name}"] = arr.numpy().astype(dt_)
+
+    base = p["base_seed"]
+    kinds = [("none", 0.0)] + [(t, s) for t in v["patch_types"] for s in v["patch_sizes"]] + [("far", v["far"]["size"])]
+    # ---- main + dref: undefended models, the v1.0 approaches (same scenario and frame seeds -> paired) ----
+    for seed in v["seeds"]:
+        model = model_for("undefended", seed)
+        if model is None:
+            continue
+        sc = make_scenario(p, xs, v["runs"], base + 1000 * seed)
+        fs = base + 1000 * seed + 7
+        for kind, size in kinds:
+            signs = signs_for(sc, kind, size, seed)
+            if signs is None:
+                continue
+            for dist, ctrl, k in itertools.product(v["distance_models"], v["controllers"], v["k"]):
+                rk = f"s{seed}_{kind}{round(size * 100)}" if (dist == "crop" and ctrl == "none" and k == 1) else None
+                sim("main", model, "undefended", seed, sc, signs, kind, size, dist, ctrl, k, fs, record_key=rk)
+            if (kind, size) in (("none", 0.0), ("adv", 0.10)):
+                for dref, ctrl in itertools.product(v["d_ref_sensitivity"], v["controllers"]):
+                    sim("dref", model, "undefended", seed, sc, signs, kind, size, "crop", ctrl, 1, fs, d_ref=dref)
+    # ---- robust: adversarially trained model vs undefended, same 150 approaches ----
+    rb = v["robust"]
+    s0 = rb["seed"]
+    sc = make_scenario(p, xs, rb["runs"], base + 1000 * s0 + 300)
+    fs = base + 1000 * s0 + 307
+    for model_name in ("undefended", "robust"):
+        model = model_for(model_name, s0)
+        if model is None:
+            continue
+        for kind, size in (("none", 0.0), ("adv", 0.10), ("robust_adaptive", 0.10)):
+            signs = signs_for(sc, kind, size, s0)
+            if signs is None:
+                continue
+            for dist, ctrl, k in itertools.product(v["distance_models"], v["controllers"], rb["k"]):
+                sim("robust", model, model_name, s0, sc, signs, kind, size, dist, ctrl, k, fs)
+    # ---- nonstop: the cost of memory (false stops on clean non-Stop signs) ----
+    ns = v["nonstop"]
+    for seed in v["seeds"]:
+        sc = make_scenario(p, xn, ns["runs"], base + 1000 * seed + 500)
+        fs = base + 1000 * seed + 507
+        labels = yn[sc["img_idx"]]
+        for model_name in ("undefended", "robust"):
+            if model_name == "robust" and seed != s0:
+                continue
+            model = model_for(model_name, seed)
+            if model is None:
+                continue
+            for dist, ctrl, k in itertools.product(v["distance_models"], v["controllers"], v["k"]):
+                sim("nonstop", model, model_name, seed, sc, sc["clean"], "none", 0.0, dist, ctrl, k, fs,
+                    labels=labels)
+    if traces:
+        path = out_path(cfg, "results", "examples", ("smoke_" if smoke else "") + "v11_traces.npz")
+        np.savez_compressed(path, **traces)
+        print(f"saved traces to {path}")
+
+
 def main() -> None:
     ap = base_argparser("Phase 5: approach simulator")
     ap.add_argument("--strong", action="store_true",
                     help="Phase 2b: re-run the 10%% approaches with every stronger patch in configs/strong.yaml "
                          "(rows tagged attack=<variant>; the saved traces are not touched)")
+    ap.add_argument("--v11", action="store_true",
+                    help="v1.1 follow-up (configs/v11.yaml): detector-crop distance model, occlusion controls, "
+                         "latching controller, robust model, false stops -> results/v11.jsonl")
     args = ap.parse_args()
     cfg = config_from_args(args)
     p, smoke = cfg["planner"], args.smoke
     device = get_device()
+    if args.v11:
+        run_v11(cfg, smoke, device)
+        return
     if smoke:
         p.update(seeds=[0], runs=4, patch_sizes=[0.0, 0.10], k=[1, 3])
     logger = ResultsLogger(out_path(cfg, "results", ("smoke_" if smoke else "") + "planner.jsonl"), cfg)

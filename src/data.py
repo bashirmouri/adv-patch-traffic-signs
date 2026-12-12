@@ -156,6 +156,35 @@ def train_augmentation() -> torch.nn.Module:
     )
 
 
+class NoiseErasing(torch.nn.Module):
+    """v1.1 (optional H11): occlusion augmentation. With probability p, one random rectangle covering
+    area[0]-area[1] of the image (aspect ratio in `ratio`) is filled with uniform noise. Noise, not a
+    constant, so the grey test patch is NOT in the training distribution. Uses the global RNG (seeded
+    per epoch by train())."""
+
+    def __init__(self, p: float = 0.5, area: tuple = (0.02, 0.15), ratio: tuple = (0.5, 2.0)):
+        super().__init__()
+        self.p, self.area, self.ratio = p, tuple(area), tuple(ratio)
+
+    @torch.no_grad()
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        n, _, H, W = x.shape
+        out = x.clone()
+        apply = torch.rand(n) < self.p
+        a = self.area[0] + (self.area[1] - self.area[0]) * torch.rand(n)
+        logr = torch.log(torch.tensor(self.ratio[0])) + (torch.log(torch.tensor(self.ratio[1] / self.ratio[0]))
+                                                       * torch.rand(n))
+        r = torch.exp(logr)
+        h = (torch.sqrt(a * H * W * r)).round().long().clamp(1, H)
+        w = (torch.sqrt(a * H * W / r)).round().long().clamp(1, W)
+        top = (torch.rand(n) * (H - h + 1).float()).long()
+        left = (torch.rand(n) * (W - w + 1).float()).long()
+        for i in apply.nonzero().flatten().tolist():
+            t, l_, hh, ww = int(top[i]), int(left[i]), int(h[i]), int(w[i])
+            out[i, :, t:t + hh, l_:l_ + ww] = torch.rand(x.shape[1], hh, ww, device=x.device)
+        return out
+
+
 # ----------------------------------------------------------------------------
 # Sanity script
 # ----------------------------------------------------------------------------
