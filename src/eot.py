@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from kornia.filters import gaussian_blur2d
 from kornia.geometry.transform import get_perspective_transform, get_rotation_matrix2d, warp_perspective
 
@@ -42,12 +41,8 @@ TRANSFORM_TYPES = ("rotation", "scale", "perspective", "brightness", "contrast",
 class EOT(nn.Module):
     def __init__(self, rotation_deg: float = 20.0, scale: tuple = (0.7, 1.2), perspective: float = 0.2,
                  brightness: float = 0.3, contrast: tuple = (0.7, 1.3), blur_sigma: tuple = (0.0, 1.5),
-                 blur_kernel: int = 7, noise_std: float = 0.03, image_size: int = 64,
-                 resolution_px: tuple | None = None):
+                 blur_kernel: int = 7, noise_std: float = 0.03, image_size: int = 64):
         super().__init__()
-        # v1.1: optional down-up resample (a far-away sign seen by a detector crop: few pixels, then
-        # resized to the classifier input). None = off, and then NOTHING changes (no extra RNG draws).
-        self.resolution_px = tuple(resolution_px) if resolution_px is not None else None
         self.rotation_deg, self.scale, self.perspective = rotation_deg, tuple(scale), perspective
         self.brightness, self.contrast = brightness, tuple(contrast)
         self.blur_sigma, self.blur_kernel, self.noise_std = tuple(blur_sigma), blur_kernel, noise_std
@@ -56,7 +51,7 @@ class EOT(nn.Module):
     @classmethod
     def from_cfg(cls, e: dict, image_size: int = 64) -> "EOT":
         return cls(e["rotation_deg"], e["scale"], e["perspective"], e["brightness"], e["contrast"],
-                   e["blur_sigma"], e["blur_kernel"], e["noise_std"], image_size, e.get("resolution_px"))
+                   e["blur_sigma"], e["blur_kernel"], e["noise_std"], image_size)
 
     # ------------------------------------------------------------------ params
     def identity(self, n: int, device="cpu") -> dict:
@@ -65,7 +60,7 @@ class EOT(nn.Module):
         return {"angle": z.clone(), "scale": torch.ones(n, device=device),
                 "corners": torch.zeros(n, 4, 2, device=device), "brightness": z.clone(),
                 "contrast": torch.ones(n, device=device), "sigma": z.clone(), "noise": z.clone(),
-                "noise_seed": None, "res": None}
+                "noise_seed": None}
 
     def sample(self, n: int, device="cpu", generator: torch.Generator | None = None,
                only: str | None = None) -> dict:
@@ -96,10 +91,6 @@ class EOT(nn.Module):
         # fast on-device noise instead.
         if generator is not None:
             p["noise_seed"] = torch.randint(0, 2**31 - 1, (n,), generator=generator)
-        # drawn LAST, so with the resample switched on every other parameter is unchanged (paired)
-        if self.resolution_px is not None and only is None:
-            lo, hi = self.resolution_px
-            p["res"] = torch.randint(int(lo), int(hi) + 1, (n,), generator=generator)
         return {k: (v.to(device) if v is not None else None) for k, v in p.items()}
 
     # ------------------------------------------------------------------ apply
@@ -129,8 +120,6 @@ class EOT(nn.Module):
         if p["sigma"].max() > 0:
             sig = p["sigma"].clamp_min(1e-3).view(n, 1).repeat(1, 2)  # sigma ~0 -> kernel ~ identity
             x = gaussian_blur2d(x, (self.blur_kernel, self.blur_kernel), sig, border_type="reflect")
-        if p.get("res") is not None:
-            x = resample(x, p["res"])
         if p["noise"].max() > 0:
             if p["noise_seed"] is None:
                 noise = torch.randn_like(x)
@@ -139,21 +128,6 @@ class EOT(nn.Module):
                                      for sd in p["noise_seed"].cpu()]).to(device)
             x = x + noise * p["noise"].view(n, 1, 1, 1)
         return x.clamp(0.0, 1.0)
-
-
-def resample(x: torch.Tensor, res: torch.Tensor) -> torch.Tensor:
-    """Down-up resample image i to res[i] px (area averaging) and back to the input size (bilinear).
-    res[i] >= input size leaves image i unchanged. Differentiable (gradients reach the patch)."""
-    size = x.shape[-1]
-    res = res.to(x.device)
-    out = x.clone()
-    for r in torch.unique(res).tolist():
-        if r >= size:
-            continue
-        m = res == r
-        low = F.interpolate(x[m], size=(r, r), mode="area")
-        out[m] = F.interpolate(low, size=(size, size), mode="bilinear", align_corners=False)
-    return out
 
 
 def slice_params(p: dict, sl) -> dict:

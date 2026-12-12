@@ -33,9 +33,9 @@
 
 ## Patch size at which the car fails to stop in half the runs (linear interpolation)
 
-- k=1: **6.9%** of the image  (failure by size: 0% → 0.7%, 2% → 2.7%, 5% → 24.0%, 10% → 93.3%, 15% → 100.0%)
-- k=3: **7.0%** of the image  (failure by size: 0% → 0.7%, 2% → 2.0%, 5% → 21.3%, 10% → 93.3%, 15% → 100.0%)
-- k=5: **7.0%** of the image  (failure by size: 0% → 0.7%, 2% → 2.0%, 5% → 21.3%, 10% → 92.7%, 15% → 100.0%)
+- k=1: **6.9%** of the sign  (failure by size: 0% → 0.7%, 2% → 2.7%, 5% → 24.0%, 10% → 93.3%, 15% → 100.0%)
+- k=3: **7.0%** of the sign  (failure by size: 0% → 0.7%, 2% → 2.0%, 5% → 21.3%, 10% → 93.3%, 15% → 100.0%)
+- k=5: **7.0%** of the sign  (failure by size: 0% → 0.7%, 2% → 2.0%, 5% → 21.3%, 10% → 92.7%, 15% → 100.0%)
 
 ## Does smoothing help? Paired comparison, k=1 vs k=5 (same runs)
 

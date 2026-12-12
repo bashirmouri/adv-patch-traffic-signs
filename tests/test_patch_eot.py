@@ -56,7 +56,7 @@ def test_eot_fixed_draws_reproducible():
 def test_eot_only_one_type_changes(only):
     eot = EOT()
     p, ident = eot.sample(4, generator=torch.Generator().manual_seed(1), only=only), eot.identity(4)
-    changed = {k for k in ident if k not in ("noise_seed", "res") and not torch.equal(p[k], ident[k])}
+    changed = {k for k in ident if k != "noise_seed" and not torch.equal(p[k], ident[k])}
     expected = {"rotation": "angle", "scale": "scale", "perspective": "corners", "brightness": "brightness",
                 "contrast": "contrast", "blur": "sigma", "noise": "noise"}[only]
     assert changed == {expected}

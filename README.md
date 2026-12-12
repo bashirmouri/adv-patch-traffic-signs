@@ -6,7 +6,7 @@ This project attacks a GTSRB traffic-sign classifier (ResNet-18, 98.9% clean acc
 
 ![Stop-sign failure rate vs patch size](figures/fig6_stop_failure.png)
 
-*Fig. 6: share of 150 paired simulated approaches that cross the stop line, and the speed at the line, vs the patch's share of the 64×64 image (mean ± std over 3 seeds; one line per smoothing window k).*
+*Fig. 6: share of 150 paired simulated approaches that cross the stop line, and the speed at the line, vs the patch's share of the sign (mean ± std over 3 seeds; one line per smoothing window k).*
 
 ## Results at a glance
 
@@ -56,7 +56,7 @@ Success jumps sharply between 5% and 10% of the image. Viewing conditions are ra
 | 10% | 5 | 92.7 ± 1.2% (139/150) | 59.3 km/h | 18.5 |
 | 15% | 5 | 100% (150/150) | 69.0 km/h | 23.0 |
 
-- **Half the cars fail once the patch covers about 7% of the image.** Per-image error does not map onto behaviour in a fixed way: compared with the per-view untargeted error (any reading other than Stop means "don't brake"), the controller amplifies it at 10% (85% → 93% of approaches) but absorbs it at 5% (43% → 24%). One correct Stop reading close enough to the line is enough to stop.
+- **Half the cars fail once the patch covers about 7% of the sign.** Behaviour is worse than single-image success: 68% per image becomes 93% of approaches.
 - **Majority smoothing doesn't help.** It changes at most 4 of 150 paired outcomes: a sticker's errors are persistent, not random flicker.
 - **Memory would help.** A controller that *remembers* an early Stop reading would cut the 10% failure rate to 51% (an exact counterfactual from the saved traces; its false-stop cost is not measured).
 
