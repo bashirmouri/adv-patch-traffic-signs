@@ -853,7 +853,7 @@ def phase5(cfg: dict, smoke: bool) -> None:
         rates = [float(np.mean(get(default, sz, k, "stop_failure_rate"))) for sz in sizes]
         curves[k] = rates
         th = _threshold(sizes, rates)
-        L.append(f"- k={k}: " + ("never reached" if th is None else f"**{th:.1%}** of the sign") +
+        L.append(f"- k={k}: " + ("never reached" if th is None else f"**{th:.1%}** of the image") +
                  "  (failure by size: " + ", ".join(f"{sz:.0%} → {r:.1f}%" for sz, r in zip(sizes, rates)) + ")")
     if len(ks) > 1:
         k0, k1 = min(ks), max(ks)
@@ -934,7 +934,7 @@ def phase5(cfg: dict, smoke: bool) -> None:
             ax.errorbar(np.array(xs) + off, m, yerr=sd if len(seeds) > 1 else None, color=SERIES[j % 4],
                         marker=MARKERS[j % 4], ls=LINESTYLES[j % 4], capsize=2.5, label=f"k = {k}")
         ax.set_xticks(xs, ["none" if x == 0 else f"{x:.0f}%" for x in xs])
-        ax.set_xlabel("Patch size (% of sign area)")
+        ax.set_xlabel("Patch size (% of the 64×64 image)")
         ax.set_ylabel(ylabel)
         ax.set_title(title, loc="left")
         ax.grid(axis="x", visible=False)
