@@ -12,9 +12,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${ADVPATCH_OUT:-.}"
 if [ ! -f "$OUT/checkpoints/resnet18_s0_adv.pt" ]; then
-  echo "!! checkpoints/resnet18_s0_adv.pt not found - the robust-model rows will be skipped." >&2
-  echo "   On Kaggle: + Add Input -> Notebook Output Files -> the Phase 4/5 version of this notebook." >&2
+  echo "!! checkpoints/resnet18_s0_adv.pt not found (needed for the pre-registered robust-model rows)." >&2
+  echo "   On Kaggle: + Add Input -> Notebook Output Files -> the Phase 4 (or Phase 5) version of this notebook." >&2
+  exit 1
 fi
+echo "found checkpoints/resnet18_s0_adv.pt"
 python -m src.followup --config configs/patch.yaml configs/planner.yaml configs/v11.yaml --stage far
 python -m src.planner --config configs/patch.yaml configs/planner.yaml configs/v11.yaml --v11
 python -m src.figures --phase 10
